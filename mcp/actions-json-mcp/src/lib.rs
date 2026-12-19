@@ -10646,11 +10646,13 @@ async fn site_storage_workflow_maps_for_action(
         if !declares_workflow_action {
             continue;
         }
+        // Protocol paths use '/' on every platform; scope precedence below and
+        // every consumer of map_path compare against "scopes/<scope>/...".
         let relative_path = map_path
             .strip_prefix(storage_root)
             .unwrap_or(&map_path)
             .to_string_lossy()
-            .to_string();
+            .replace('\\', "/");
         matches.push((relative_path, map));
     }
     // Scope precedence: when the same workflow action is declared in multiple
@@ -10770,11 +10772,13 @@ async fn site_storage_state_projections_for_target(
         if !storage_map_matches_target(&map_path, &map, target_url_contains) {
             continue;
         }
+        // Protocol paths use '/' on every platform; scope precedence below and
+        // every consumer of map_path compare against "scopes/<scope>/...".
         let relative_path = map_path
             .strip_prefix(storage_root)
             .unwrap_or(&map_path)
             .to_string_lossy()
-            .to_string();
+            .replace('\\', "/");
         let declared = map
             .get("state_projections")
             .and_then(Value::as_array)
