@@ -1674,10 +1674,38 @@ pub(crate) fn launch_managed_resident(
         });
     }
 
+    #[cfg(windows)]
+    stop_std_handles_leaking_into_children();
     direct_command
         .spawn()
         .map(ManagedResident::Direct)
         .map_err(Into::into)
+}
+
+/// Windows children inherit every inheritable handle of the parent, not just
+/// the three they are given. A detached resident would otherwise hold this
+/// CLI's stdout/stderr pipes open for its whole life, so a caller that reads
+/// the CLI's output to EOF (an MCP client, a script, a test) hangs until the
+/// resident exits. `Stdio::inherit` duplicates the handle itself, so clearing
+/// the flag on our own copies does not affect children that ask to inherit.
+#[cfg(windows)]
+fn stop_std_handles_leaking_into_children() {
+    use windows_sys::Win32::Foundation::{
+        SetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: GetStdHandle has no preconditions; SetHandleInformation only
+        // changes the inherit flag of a handle this process owns.
+        unsafe {
+            let handle = GetStdHandle(which);
+            if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
 }
 
 fn run_command_bounded(command: &mut Command, timeout: Duration) -> anyhow::Result<ExitStatus> {

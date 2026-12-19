@@ -100,6 +100,13 @@ fn run_with_install_config(
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", config_home)
+        // Windows resolves the home directory from USERPROFILE, and Winsock
+        // cannot initialise without SystemRoot; keep both in the cleared env.
+        .env("USERPROFILE", config_home)
+        .env(
+            "SystemRoot",
+            std::env::var_os("SystemRoot").unwrap_or_default(),
+        )
         .env("ACTIONS_JSON_RESIDENT_SUPERVISOR", "direct")
         .output()
         .unwrap();
