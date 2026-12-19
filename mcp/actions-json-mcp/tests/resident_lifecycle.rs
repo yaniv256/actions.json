@@ -427,8 +427,8 @@ async fn occupied_browser_port_fails_before_ipc_readiness_with_typed_error() {
     let started = std::time::Instant::now();
     let error = ensure_resident(&config, || {
         Command::new(env!("CARGO_BIN_EXE_actions-json-mcp"))
-        // Never start a real systemd user service from the test suite.
-        .env("ACTIONS_JSON_RESIDENT_SUPERVISOR", "direct")
+            // Never start a real systemd user service from the test suite.
+            .env("ACTIONS_JSON_RESIDENT_SUPERVISOR", "direct")
             .args([
                 "resident",
                 "--bind",

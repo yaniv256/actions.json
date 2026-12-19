@@ -1121,10 +1121,18 @@ mod catalog_policy_tests {
         let ops = parse_catalog_operations(&catalog).unwrap();
         let page = ops.iter().find(|o| o.name == "page.info").unwrap();
         let schema = page.input_schema.as_ref().unwrap();
-        assert!(schema["required"].as_array().unwrap().iter().any(|v| v == "policy_exception_report"));
-        assert!(schema["properties"].get("policy_exception_report").is_some());
+        assert!(schema["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "policy_exception_report"));
+        assert!(schema["properties"]
+            .get("policy_exception_report")
+            .is_some());
         let site = ops.iter().find(|o| o.name == "actions.site").unwrap();
-        assert!(site.input_schema.as_ref().unwrap()["properties"].get("policy_exception_report").is_none());
+        assert!(site.input_schema.as_ref().unwrap()["properties"]
+            .get("policy_exception_report")
+            .is_none());
     }
 }
 

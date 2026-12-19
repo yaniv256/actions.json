@@ -12540,7 +12540,11 @@ fn extension_auth_accepted_line(what: &str, origin: Option<&str>) -> String {
 
 /// One line per registration: runtime id, tab key and page host only (never the
 /// full URL, whose query can carry tokens).
-fn runtime_registered_line(runtime_id: &str, runtime_key: Option<&str>, url: Option<&str>) -> String {
+fn runtime_registered_line(
+    runtime_id: &str,
+    runtime_key: Option<&str>,
+    url: Option<&str>,
+) -> String {
     let host = url
         .and_then(|value| reqwest::Url::parse(value).ok())
         .map(|parsed| match (parsed.host_str(), parsed.port()) {
@@ -12777,11 +12781,7 @@ async fn handle_extension_socket(socket: WebSocket, state: AppState) {
                                     && client.runtime_key.as_deref() == Some(key)
                             })
                             .map(|(id, client)| {
-                                (
-                                    id.clone(),
-                                    client.connection_id.clone(),
-                                    client.tx.clone(),
-                                )
+                                (id.clone(), client.connection_id.clone(), client.tx.clone())
                             })
                             .collect::<Vec<_>>();
                         for (id, old_connection_id, old_tx) in superseded {

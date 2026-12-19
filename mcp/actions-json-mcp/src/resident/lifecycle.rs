@@ -170,10 +170,17 @@ pub fn read_status(config: &ResidentConfig) -> Result<Option<ResidentStatus>> {
 /// The old message ("different version or configuration") left a caller guessing; a
 /// common cause is an install config pinning an older `actions` dictionary path
 /// than the MCP launcher's `--actions`.
-pub(crate) fn conflict_message(running: &ResidentStatus, config: &ResidentConfig, who: &str) -> String {
+pub(crate) fn conflict_message(
+    running: &ResidentStatus,
+    config: &ResidentConfig,
+    who: &str,
+) -> String {
     let mut differences = Vec::new();
     if running.protocol != IPC_PROTOCOL_VERSION {
-        differences.push(format!("protocol (running {}, this client {})", running.protocol, IPC_PROTOCOL_VERSION));
+        differences.push(format!(
+            "protocol (running {}, this client {})",
+            running.protocol, IPC_PROTOCOL_VERSION
+        ));
     }
     if running.executable_version != config.executable_version {
         differences.push(format!(
@@ -222,7 +229,10 @@ where
                     {
                         return Ok(StartDisposition::WaitedForConcurrentStart);
                     }
-                    bail!("{}", conflict_message(&running, config, "a concurrently started resident"));
+                    bail!(
+                        "{}",
+                        conflict_message(&running, config, "a concurrently started resident")
+                    );
                 }
                 if stale_fence_can_be_reclaimed(config)? {
                     reclaim_stale_fence(config)?;
@@ -593,16 +603,33 @@ mod conflict_message_tests {
     use super::*;
     #[test]
     fn conflict_names_the_field_that_differs() {
-        let running = ResidentStatus { protocol: IPC_PROTOCOL_VERSION, executable_version: "0.1.272".into(), pid: 1, started_at_ms: 0, configuration_id: Some("sha256:aaa".into()) };
-        let config = ResidentConfig { state_dir: std::env::temp_dir(), executable_version: "0.1.272".into(), configuration_id: Some("sha256:bbb".into()), startup_timeout: Duration::from_secs(1) };
+        let running = ResidentStatus {
+            protocol: IPC_PROTOCOL_VERSION,
+            executable_version: "0.1.272".into(),
+            pid: 1,
+            started_at_ms: 0,
+            configuration_id: Some("sha256:aaa".into()),
+        };
+        let config = ResidentConfig {
+            state_dir: std::env::temp_dir(),
+            executable_version: "0.1.272".into(),
+            configuration_id: Some("sha256:bbb".into()),
+            startup_timeout: Duration::from_secs(1),
+        };
         let message = conflict_message(&running, &config, "a live resident");
-        assert!(message.contains("configuration (running sha256:aaa, this client sha256:bbb"), "{message}");
+        assert!(
+            message.contains("configuration (running sha256:aaa, this client sha256:bbb"),
+            "{message}"
+        );
         assert!(!message.contains("executable version"), "{message}");
         let mut other = config;
         other.executable_version = "0.1.273".into();
         other.configuration_id = Some("sha256:aaa".into());
         let message = conflict_message(&running, &other, "a live resident");
-        assert!(message.contains("executable version (running 0.1.272, this client 0.1.273)"), "{message}");
+        assert!(
+            message.contains("executable version (running 0.1.272, this client 0.1.273)"),
+            "{message}"
+        );
         assert!(!message.contains("configuration ("), "{message}");
     }
 }

@@ -67,9 +67,15 @@ pub enum CanonicalOutcome {
 /// `{error:{error:{code}}}` (durable operations), routing `{result:{error:{code}}}`, or a
 /// bare top-level `code`. Reading only `/error/code` hid nested reasons.
 pub fn error_code_in(payload: &Value) -> Option<&str> {
-    ["/error/code", "/error/error/code", "/result/error/code", "/result/error/error/code", "/code"]
-        .iter()
-        .find_map(|path| payload.pointer(path).and_then(Value::as_str))
+    [
+        "/error/code",
+        "/error/error/code",
+        "/result/error/code",
+        "/result/error/error/code",
+        "/code",
+    ]
+    .iter()
+    .find_map(|path| payload.pointer(path).and_then(Value::as_str))
 }
 
 pub fn classify_legacy_result(status: u16, payload: &Value) -> CanonicalOutcome {
@@ -239,8 +245,14 @@ mod error_code_tests {
     #[test]
     fn error_code_in_reads_every_bridge_failure_shape() {
         assert_eq!(error_code_in(&json!({"error":{"code":"a"}})), Some("a"));
-        assert_eq!(error_code_in(&json!({"error":{"error":{"code":"b"}}})), Some("b"));
-        assert_eq!(error_code_in(&json!({"result":{"error":{"code":"c"}}})), Some("c"));
+        assert_eq!(
+            error_code_in(&json!({"error":{"error":{"code":"b"}}})),
+            Some("b")
+        );
+        assert_eq!(
+            error_code_in(&json!({"result":{"error":{"code":"c"}}})),
+            Some("c")
+        );
         assert_eq!(error_code_in(&json!({"code":"d"})), Some("d"));
         assert_eq!(error_code_in(&json!({"ok":false})), None);
     }

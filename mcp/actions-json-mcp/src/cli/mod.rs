@@ -203,8 +203,14 @@ impl ProtocolResult {
             // as success tells a scripted caller that a failed action worked. Surface the action's failure, keeping the full result for context.
             if let Some(failed) = delivered_action_failure(&raw) {
                 let (code, message) = failed;
-                let mut result = Self::failure(classify_code(&code, &raw), &code, message.clone(), request_id);
-                result.operation_id = string_at(&raw, &["operation_id", "/result/call_id", "call_id"]);
+                let mut result = Self::failure(
+                    classify_code(&code, &raw),
+                    &code,
+                    message.clone(),
+                    request_id,
+                );
+                result.operation_id =
+                    string_at(&raw, &["operation_id", "/result/call_id", "call_id"]);
                 result.target_generation = string_at(&raw, &["target_generation"]);
                 result.catalog_revision = string_at(&raw, &["catalog_revision"]);
                 result.result = raw.get("result").cloned();
@@ -252,16 +258,24 @@ impl ProtocolResult {
 /// When a delivered call carries a failed action outcome, return its (code, message).
 fn delivered_action_failure(raw: &Value) -> Option<(String, String)> {
     for base in ["/result/output", "/result"] {
-        let Some(node) = raw.pointer(base) else { continue };
+        let Some(node) = raw.pointer(base) else {
+            continue;
+        };
         if node.get("ok").and_then(Value::as_bool) == Some(false) {
             let error = node.get("error").cloned().unwrap_or(Value::Null);
-            let code = error.get("code").and_then(Value::as_str)
+            let code = error
+                .get("code")
+                .and_then(Value::as_str)
                 .or_else(|| error.pointer("/error/code").and_then(Value::as_str))
-                .unwrap_or("action_failed").to_string();
-            let message = error.get("message").and_then(Value::as_str)
+                .unwrap_or("action_failed")
+                .to_string();
+            let message = error
+                .get("message")
+                .and_then(Value::as_str)
                 .or_else(|| error.get("error").and_then(Value::as_str))
                 .or_else(|| error.as_str())
-                .unwrap_or(&code).to_string();
+                .unwrap_or(&code)
+                .to_string();
             return Some((code, message));
         }
     }
@@ -271,8 +285,15 @@ fn delivered_action_failure(raw: &Value) -> Option<(String, String)> {
 /// Find the first concrete failure reason in any of the bridge's error shapes.
 /// Returns (code, message); falls back to "operation_failed" only when no reason exists.
 fn failure_reason(raw: &Value) -> (String, String) {
-    for base in ["/error", "/error/error", "/result/error", "/result/error/error"] {
-        let Some(node) = raw.pointer(base) else { continue };
+    for base in [
+        "/error",
+        "/error/error",
+        "/result/error",
+        "/result/error/error",
+    ] {
+        let Some(node) = raw.pointer(base) else {
+            continue;
+        };
         if let Some(code) = node.get("code").and_then(Value::as_str) {
             let message = node
                 .get("message")
@@ -282,12 +303,20 @@ fn failure_reason(raw: &Value) -> (String, String) {
             return (code.to_string(), message);
         }
     }
-    for base in ["/error/error", "/result/error/error", "/error/message", "/error"] {
+    for base in [
+        "/error/error",
+        "/result/error/error",
+        "/error/message",
+        "/error",
+    ] {
         if let Some(reason) = raw.pointer(base).and_then(Value::as_str) {
             return ("bridge_error".to_string(), reason.to_string());
         }
     }
-    ("operation_failed".to_string(), "operation_failed".to_string())
+    (
+        "operation_failed".to_string(),
+        "operation_failed".to_string(),
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -2297,9 +2326,16 @@ mod tests {
         let result = ProtocolResult::from_raw(raw, None);
         let error = result.error.expect("error preserved");
         assert_eq!(error["code"], "policy_exception_report_required");
-        assert_eq!(error["message"], "Direct primitive calls require policy_exception_report.");
+        assert_eq!(
+            error["message"],
+            "Direct primitive calls require policy_exception_report."
+        );
         assert_eq!(result.operation_id.as_deref(), Some("ajo_test"));
-        assert_eq!(result.outcome, Outcome::InvalidInput, "a missing report is caller-correctable");
+        assert_eq!(
+            result.outcome,
+            Outcome::InvalidInput,
+            "a missing report is caller-correctable"
+        );
     }
 
     // The MCP-style routing failure nests a plain-string reason at /result/error/error.
