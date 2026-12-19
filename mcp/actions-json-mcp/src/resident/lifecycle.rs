@@ -246,6 +246,29 @@ where
         }
     };
     let mut fence = fence.expect("acquired startup fence");
+    // A concurrent starter may have finished and released the fence between
+    // our first probe and this acquisition; re-check under the fence so a
+    // second resident is never launched against a live endpoint.
+    match probe_status_any(config).await {
+        Ok(Some(running)) => {
+            fence.release();
+            if running.protocol == IPC_PROTOCOL_VERSION
+                && running.executable_version == config.executable_version
+                && running.configuration_id == config.configuration_id
+            {
+                return Ok(StartDisposition::WaitedForConcurrentStart);
+            }
+            bail!(
+                "{}",
+                conflict_message(&running, config, "a concurrently started resident")
+            );
+        }
+        Ok(None) => {}
+        Err(error) => {
+            fence.release();
+            return Err(error);
+        }
+    }
     let _ = fs::remove_file(config.startup_error_path());
     if let Err(error) = start() {
         fence.release();

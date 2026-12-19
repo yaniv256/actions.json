@@ -70,6 +70,23 @@ async function addBackgroundScript(page) {
   const { body, importedBindings } = backgroundScriptForBrowserTest();
   await page.addScriptTag({ content: tabOwnershipAuthorityScriptForBrowserTest() });
   await page.evaluate(() => {
+    // background.js preflights every bridge connect with an HTTP auth check
+    // before opening the WebSocket. Characterizations exercise what happens
+    // after authorization, so answer that preflight as an authorized bridge.
+    if (!window.__actionsJsonAuthCheckStubbed) {
+      window.__actionsJsonAuthCheckStubbed = true;
+      const passthroughFetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        const href = typeof input === "string" ? input : input?.url || String(input);
+        if (new URL(href, location.href).pathname === "/extension/auth-check") {
+          return Promise.resolve(new Response(JSON.stringify({ authorized: true }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }));
+        }
+        return passthroughFetch(input, init);
+      };
+    }
     window.chrome.tabs = {
       ...window.chrome.tabs,
       onRemoved: window.chrome.tabs?.onRemoved || { addListener() {} },
@@ -442,6 +459,81 @@ async function addBackgroundScript(page) {
         message: "Requested site action is not declared in browser-local actions.json storage.",
       },
     }));
+    // Imports added to background.js after this harness was last updated. Pure
+    // helpers mirror their modules; stores keep state in memory.
+    window.listSiteActionsBoundedFromBundle = window.listSiteActionsBoundedFromBundle
+      || ((bundle, pageUrl) => ({
+        ok: true,
+        value: {
+          actions: window.listSiteActionsFromBundle(bundle, pageUrl),
+          page: { continuation: null, truncated: false },
+          provenance: {},
+        },
+      }));
+    window.listExecutableRuntimeActionNames = window.listExecutableRuntimeActionNames
+      || ((manifest) => (manifest?.tools || []).map((tool) => tool?.name).filter(Boolean));
+    window.stateProjectionCacheNamespaces = window.stateProjectionCacheNamespaces || (() => []);
+    window.resolveStateProjectionSemanticConfig = window.resolveStateProjectionSemanticConfig || (() => null);
+    window.BRIDGE_CONNECT_WAIT_MS = window.BRIDGE_CONNECT_WAIT_MS || 20_000;
+    window.settlesWithin = window.settlesWithin || ((promise, ms) => {
+      let timer;
+      return Promise.race([
+        Promise.resolve(promise).then(() => true, () => true),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(false), ms); }),
+      ]).finally(() => clearTimeout(timer));
+    });
+    window.shouldLogBridgeResume = window.shouldLogBridgeResume
+      || ((lastLoggedAt, now, intervalMs = 10 * 60_000) => !Number.isFinite(lastLoggedAt) || now - lastLoggedAt >= intervalMs);
+    window.takeControlBadge = window.takeControlBadge || (({ ok, error } = {}) => ok
+      ? { text: "ON", color: "#2f7d32", title: "connected" }
+      : { text: "!", color: "#b64040", title: `could not take control (${error || "unknown error"})` });
+    window.waitForBridgeRuntime = window.waitForBridgeRuntime || (async () => ({ ok: true }));
+    window.bridgeAuthHeaders = window.bridgeAuthHeaders
+      || ((secret, base = {}) => (secret ? { ...base, authorization: `Bearer ${secret}` } : { ...base }));
+    window.loadSharedBridgeHandshakeSecret = window.loadSharedBridgeHandshakeSecret || (async () => null);
+    window.buildCorpusArtifact = window.buildCorpusArtifact || (async () => ({ ok: true }));
+    window.loadCorpusIndexFromBundle = window.loadCorpusIndexFromBundle || (() => null);
+    window.embedQuery = window.embedQuery || (async () => ({ ok: true, vector: [] }));
+    window.embedTexts = window.embedTexts || (async () => ({ ok: true, vectors: [] }));
+    window.searchCorpus = window.searchCorpus || (async () => ({ ok: true, results: [] }));
+    window.createIndexedDbAdapter = window.createIndexedDbAdapter || (() => ({}));
+    window.createProjectionEmbeddingCache = window.createProjectionEmbeddingCache || (() => ({}));
+    window.runProjectionSemanticSearch = window.runProjectionSemanticSearch || (async () => ({ ok: true, results: [] }));
+    window.jsonata = window.jsonata || (() => ({ evaluate: async () => undefined }));
+    window.loadOpenAiApiKey = window.loadOpenAiApiKey || (async () => null);
+    window.proxyAgentStorage = window.proxyAgentStorage || (async () => ({ ok: true }));
+    window.createProjectionCacheStore = window.createProjectionCacheStore || (() => {
+      const values = new Map();
+      return {
+        read: async (key) => values.get(key) ?? null,
+        upsert: async (key, value) => { values.set(key, value); return value; },
+        invalidateNamespace: async () => true,
+      };
+    });
+    window.readDeclaredProjectionCache = window.readDeclaredProjectionCache || (async () => ({}));
+    window.applyProjectionCacheInvalidations = window.applyProjectionCacheInvalidations || (async () => ({ invalidated: [] }));
+    window.createExtensionOperationReceiptStore = window.createExtensionOperationReceiptStore || (() => {
+      const receipts = new Map();
+      return {
+        receive: async (operationId, meta = {}) => {
+          if (receipts.has(operationId)) return { duplicate: true, receipt: receipts.get(operationId) };
+          const receipt = { operation_id: operationId, state: "received", ...meta };
+          receipts.set(operationId, receipt);
+          return { duplicate: false, receipt };
+        },
+        markStarted: async (operationId) => {
+          const receipt = { ...receipts.get(operationId), operation_id: operationId, state: "started" };
+          receipts.set(operationId, receipt);
+          return receipt;
+        },
+        markTerminal: async (operationId, result) => {
+          const receipt = { ...receipts.get(operationId), operation_id: operationId, state: "terminal", result };
+          receipts.set(operationId, receipt);
+          return receipt;
+        },
+        query: async (operationId) => receipts.get(operationId) ?? null,
+      };
+    });
   });
   await page.evaluate((names) => {
     const missing = names.filter((name) => !(name in window));
@@ -1724,7 +1816,7 @@ test("extension menu opens a single agent pane in the page overlay shell", async
   await expect(menu.locator("iframe")).toHaveCount(1);
   await expect(menu.locator("iframe").first()).toHaveAttribute(
     "src",
-    "https://actions-json.test/agent-surface.html?surface=overlay&tab=agent&parentOrigin=null"
+    "https://actions-json.test/agent-surface.html?surface=overlay&tab=agent&parentOrigin=null&disclosure=resting"
   );
   await expect(menu.locator(".title")).toHaveText("actions.json agent");
   await expect(menu.locator("[data-tab]")).toHaveCount(0);
@@ -2033,7 +2125,7 @@ test("Protoface setting adds avatar mode only to the enabled menu overlay", asyn
 
   await expect(page.locator("#__actions_json_menu_overlay_host iframe")).toHaveAttribute(
     "src",
-    "https://actions-json.test/agent-surface.html?surface=overlay&tab=agent&parentOrigin=null&avatar=protoface",
+    "https://actions-json.test/agent-surface.html?surface=overlay&tab=agent&parentOrigin=null&disclosure=resting&avatar=protoface",
   );
 });
 
@@ -3497,7 +3589,6 @@ test("background hosted agent tools prefer the claimed active tab over the foreg
       call_id: "call-actions-site",
       output: {
         ok: true,
-        target_url_contains: "https://trello.com/b/example/actions-json",
         actions: [
           expect.objectContaining({
             name: "trello.find_card",

@@ -2471,9 +2471,12 @@ mod tests {
     #[tokio::test]
     async fn spill_write_failure_returns_bounded_error_without_inline_payload() {
         let state = payload_spill_test_state(5000);
+        // A directory under a regular file cannot be created on any platform;
+        // "/proc/..." is creatable on Windows (it resolves to C:\\proc).
+        let blocker = tempfile::NamedTempFile::new().unwrap();
         {
             let mut config = state.payload.lock().await;
-            config.payload_dir = PathBuf::from("/proc/definitely-not-writable/payloads");
+            config.payload_dir = blocker.path().join("payloads");
             config.inline_limit_bytes = 1;
         }
 
@@ -10874,8 +10877,12 @@ fn declared_storage_relative_path(
     if !parent.starts_with(&root) {
         return None;
     }
+    // Strip the canonical root from the canonical parent: the raw candidate may
+    // spell the same directory differently (macOS /var vs /private/var, Windows
+    // 8.3 short names or the \\?\ prefix), and would then never match.
     Some(
-        candidate
+        parent
+            .join(candidate.file_name()?)
             .strip_prefix(&root)
             .ok()?
             .to_string_lossy()

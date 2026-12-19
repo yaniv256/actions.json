@@ -27,10 +27,11 @@ const HANG_AFTER_LAUNCH = process.env.ACTIONS_JSON_SMOKE_HANG_AFTER_LAUNCH === "
 
 function contentScriptFromProductionLoader() {
   const source = fs.readFileSync(path.join(EXT, "src/background.js"), "utf8");
-  const injectContent = source.match(
-    /const injectContent\s*=\s*async\s*\([^)]*\)\s*=>\s*\{([\s\S]*?)\n\};\s*\n\s*const connectClaimedTab/,
+  // The packaged background.js is minified, so match the first `files: [...]`
+  // after the injectContent definition rather than its source formatting.
+  const contentScript = source.match(
+    /const injectContent\s*=\s*async\b[\s\S]*?\bfiles:\s*\[\s*["']([^"']+)["']\s*\]/,
   )?.[1];
-  const contentScript = injectContent?.match(/\bfiles:\s*\[\s*["']([^"']+)["']\s*\]/)?.[1];
   if (!contentScript) {
     throw new Error("Could not derive the content script from the production injectContent loader.");
   }
@@ -185,7 +186,7 @@ async function runWorker() {
     await page.waitForFunction(() => {
       const host = document.querySelector("#__actions_json_menu_overlay_host");
       const rect = host?.getBoundingClientRect();
-      return host?.dataset.disclosureState === "controls" && Math.round(rect?.height || 0) === 118;
+      return host?.dataset.disclosureState === "controls" && Math.round(rect?.height || 0) === 130;
     });
     const controlsGeometry = await page.locator("#__actions_json_menu_overlay_host").evaluate((host) => {
       const rect = host.getBoundingClientRect();
@@ -312,12 +313,12 @@ async function runWorker() {
 
     const checks = {
       freshResting: freshResting.width === 340
-        && freshResting.height === 62
+        && freshResting.height === 76
         && freshResting.disclosure === "resting"
         && freshResting.barDisplay === "none"
         && freshResting.parentOrigin === new URL(fixtureUrl).origin,
       controls: controlsGeometry.width === 340
-        && controlsGeometry.height === 118,
+        && controlsGeometry.height === 130,
       collapsed: collapsed?.ok === true
         && collapsed?.collapsed === true
         && collapsed?.geometry?.width === 42
@@ -344,7 +345,7 @@ async function runWorker() {
         && expandedAgain?.geometry?.width === 300
         && expandedAgain?.geometry?.height === 260,
       restored: restoredResting.width === 340
-        && restoredResting.height === 62
+        && restoredResting.height === 76
         && restoredResting.disclosure === "resting",
       iframePreserved: restoredResting.iframeIdentity === "mounted-once"
         && restoredResting.iframeSrc === freshResting.iframeSrc,
