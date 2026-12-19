@@ -1075,8 +1075,24 @@ fn find_local_config_file_with_home(start: &Path, home: Option<&Path>) -> Option
 }
 
 fn find_local_config_file(start: &Path) -> Option<PathBuf> {
-    let home = std::env::var("HOME").ok().map(PathBuf::from);
+    let home = user_home();
     find_local_config_file_with_home(start, home.as_deref())
+}
+
+/// The user's home directory. Windows does not set `HOME`; without the
+/// `USERPROFILE` fallback the bridge found no config there and generated a
+/// fresh handshake secret on every load, so pairing never stayed stable.
+pub(crate) fn user_home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .or_else(|| {
+            if cfg!(windows) {
+                std::env::var_os("USERPROFILE").filter(|home| !home.is_empty())
+            } else {
+                None
+            }
+        })
+        .map(PathBuf::from)
 }
 
 /// The extension id Chrome assigns a PACKED install of this extension. An
@@ -1209,8 +1225,7 @@ impl ExtensionAuthConfig {
                     .then_some(explicit)
                     .or_else(|| legacy.exists().then_some(legacy))
                     .or_else(|| {
-                        std::env::var_os("HOME")
-                            .map(PathBuf::from)
+                        user_home()
                             .map(|home| home.join(".actions-json/config.json"))
                             .filter(|path| path.exists())
                     })
@@ -1284,11 +1299,7 @@ impl ExtensionAuthConfig {
                 let secret = generate_handshake_secret();
                 let target = config_path
                     .clone()
-                    .or_else(|| {
-                        std::env::var_os("HOME")
-                            .map(PathBuf::from)
-                            .map(|home| home.join(".actions-json/config.json"))
-                    })
+                    .or_else(|| user_home().map(|home| home.join(".actions-json/config.json")))
                     .or_else(|| start.map(|start| start.join("config.json")));
                 if let Some(target) = target {
                     persist_handshake_secret(&target, &secret);
@@ -6095,11 +6106,7 @@ fn canonical_state_dir() -> Result<PathBuf> {
                     .map(PathBuf::from)
                     .map(|path| path.join("actions-json"))
             })
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .map(|path| path.join(".local/state/actions-json"))
-            })
+            .or_else(|| user_home().map(|path| path.join(".local/state/actions-json")))
             .context("HOME or XDG_STATE_HOME is required for resident state")
     }
 }
@@ -6195,9 +6202,8 @@ fn default_operation_journal() -> Result<Option<Arc<state::DurableOperationJourn
         } else if let Some(root) = std::env::var_os("XDG_STATE_HOME") {
             PathBuf::from(root).join("actions-json/resident.sqlite3")
         } else {
-            let home =
-                std::env::var_os("HOME").context("HOME is required for protected durable state")?;
-            PathBuf::from(home).join(".local/state/actions-json/resident.sqlite3")
+            let home = user_home().context("HOME is required for protected durable state")?;
+            home.join(".local/state/actions-json/resident.sqlite3")
         };
         Ok(Some(Arc::new(state::DurableOperationJournal::open(path)?)))
     }
