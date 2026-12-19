@@ -176,6 +176,7 @@ ambient global object: the runtime scopes entries by normalized site host and
 durable agent-group ownership, and a projection can read only namespaces it
 declares.
 
+{% raw %}
 ```json
 {
   "name": "trello.card",
@@ -190,6 +191,7 @@ declares.
   }
 }
 ```
+{% endraw %}
 
 The `cache` object exposed to snapshot and summary JSONata contains only the
 declared `read_namespaces`. Cache writes are data returned by the projection;
