@@ -3785,8 +3785,8 @@ mod tests {
 
     #[tokio::test]
     async fn sweep_marks_the_persisted_target_offline() {
-        // 2026-11-24: 17 tabs swept days earlier were still offered as live
-        // targets by explicit_target_required.
+        // A swept tab must not still be offered as a live target by
+        // explicit_target_required.
         let root = tempdir().unwrap();
         let mut state = state_from_catalog(
             ActionCatalog {
@@ -12574,7 +12574,7 @@ async fn extension_ws(
         );
         return (StatusCode::FORBIDDEN, reason).into_response();
     }
-    // Log acceptances too (2026-11-23): with only refusals logged, a quiet log could
+    // Log acceptances too: with only refusals logged, a quiet log could
     // not tell "paired and connected" from "nothing tried". Never logs the secret.
     eprintln!(
         "{}",
@@ -12789,7 +12789,7 @@ async fn handle_extension_socket(socket: WebSocket, state: AppState) {
                             // One extension socket carries EVERY claimed tab, so a
                             // tab that loaded a new document arrives on the same
                             // socket as its old runtime. Closing that socket would
-                            // drop all the other tabs (2026-11-24). Close only a
+                            // drop all the other tabs. Close only a
                             // different connection that now carries nothing.
                             let still_used = old_connection_id == connection_id
                                 || runtimes

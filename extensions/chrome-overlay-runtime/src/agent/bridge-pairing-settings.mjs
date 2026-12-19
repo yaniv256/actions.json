@@ -51,9 +51,8 @@ export const removeBridgePairingSecret = async ({ storageArea, runtime }) => {
   return { ok: true, paired: false };
 };
 
-// One sentence that says whether a secret is saved, so no failure state hides it
-// (2026-11-23: the popup showed only "couldn't connect", and the user re-pasted a
-// secret that was never lost).
+// One sentence that says whether a secret is saved, so no failure state hides it.
+// A bare "couldn't connect" leads users to re-paste a secret that is still saved.
 export const pairingLine = (paired) =>
   paired ? "A bridge secret is saved on this browser." : "No bridge secret is saved on this browser.";
 

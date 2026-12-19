@@ -1,4 +1,4 @@
-// Live smoke for the "agent can take control without the popup" change (2026-12-11).
+// Live smoke: an agent can take control of a tab without the popup.
 // Loads the unpacked extension into Playwright Chromium, runs a fake bridge that only records WebSocket upgrade
 // attempts, and proves, with no popup and no human:
 //   1. a PAIRED extension with NO claimed tab dials the bridge on its own (pairing is the consent);
@@ -42,7 +42,7 @@ try {
   if (process.env.SMOKE_DEBUG) worker.on('console', (m) => console.log('[sw]', m.type(), m.text().slice(0, 200)));
   // Pair: bridge URL + secret in storage, no tab claimed.
   // onInstalled writes the default bridge URL; wait for it, then overwrite and read back (else the write races it
-  // and the extension dials the default port, which on a developer machine is a real bridge).
+  // and the extension dials the default port, where a locally installed bridge may be listening).
   const setOk = await worker.evaluate(async (u) => {
     for (let i = 0; i < 40 && !(await chrome.storage.local.get('bridgeUrl')).bridgeUrl; i++) await new Promise((r) => setTimeout(r, 100));
     await chrome.storage.local.set({ bridgeUrl: u, bridgeHandshakeSecret: 'smoke-secret-not-real' });

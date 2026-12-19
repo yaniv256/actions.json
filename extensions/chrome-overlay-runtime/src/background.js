@@ -20,6 +20,12 @@ import {
   BridgeOutputDeliveryQueue,
 } from "./agent/bridge-output-delivery.mjs";
 import {
+  BRIDGE_CONNECT_WAIT_MS,
+  settlesWithin,
+  shouldLogBridgeResume,
+} from "./agent/bridge-resume.mjs";
+import { takeControlBadge, waitForBridgeRuntime } from "./agent/bridge-runtime-verification.mjs";
+import {
   bridgeAuthHeaders,
   loadBridgeHandshakeSecret as loadSharedBridgeHandshakeSecret,
 } from "./agent/hosted-tool-executor.mjs";
@@ -223,8 +229,8 @@ let bridgeReconnectTimer = null;
 let bridgeReconnectAttempts = 0;
 let bridgeConnectInFlight = null;
 // The bridge sends runtime_status every 10 s. A socket can stay OPEN with neither
-// side's bytes arriving (the WSL localhost relay froze one for two hours on
-// 2026-11-24), so readyState alone cannot say the bridge is reachable. Null until
+// side's bytes arriving (a localhost relay can freeze a connection without closing
+// it), so readyState alone cannot say the bridge is reachable. Null until
 // this socket has shown one heartbeat; only then does silence mean anything.
 let bridgeLastHeartbeatAt = null;
 const BRIDGE_HEARTBEAT_STALE_MS = 35_000;
@@ -1044,6 +1050,13 @@ const tabIdFromRuntimeKey = (runtimeKey) => {
   return match ? Number(match[1]) : null;
 };
 
+// Relayed ready items come from page code running in ONE tab. Accept one only if its runtime key names no tab or that same
+// tab: a key naming another tab would take over that tab's bridge route.
+const relayedItemBelongsToTab = (item, tabId) => {
+  const keyTabId = tabIdFromRuntimeKey(item?.runtime_key);
+  return Number.isInteger(tabId) && (keyTabId === null || keyTabId === tabId);
+};
+
 const rememberRuntimeRoute = (readyItem, tabId) => {
   if (!readyItem || typeof readyItem !== "object") return;
   const resolvedTabId = Number.isInteger(tabId) ? tabId : tabIdFromRuntimeKey(readyItem.runtime_key);
@@ -1401,8 +1414,9 @@ const replayClaimedTabsToBridge = async ({ bridgeUrl, bridgeSessionId, reason = 
         }
         rememberRuntimeRegistration(decorated, tabId);
         for (const relayed of await relayedReadyItemsForClaimedTab(tabId).catch(() => [])) {
+          if (!relayedItemBelongsToTab(relayed, tabId)) continue;
           if (sendBridgeItem(relayed)) {
-            rememberRuntimeRegistration(relayed, tabIdFromRuntimeKey(relayed?.runtime_key) ?? tabId);
+            rememberRuntimeRegistration(relayed, tabId);
           }
         }
         activeRuntimeTabIds.add(tabId);
@@ -1468,7 +1482,12 @@ const connectBackgroundBridge = async (state, options = {}) => {
   let waited = false;
   while (bridgeConnectInFlight) {
     waited = true;
-    await bridgeConnectInFlight.catch(() => {});
+    const pending = bridgeConnectInFlight;
+    // A connect that never settles must not block every later one: stop waiting
+    // and let this call open a fresh socket.
+    if (!(await settlesWithin(pending, BRIDGE_CONNECT_WAIT_MS)) && bridgeConnectInFlight === pending) {
+      bridgeConnectInFlight = null;
+    }
   }
   // A reconnect timer or alarm that waited behind a connect which succeeded has
   // nothing left to do; rebuilding would drop every tab it just registered.
@@ -1624,10 +1643,11 @@ const openBackgroundBridge = async (state, options = {}) => {
         rememberRuntimeRegistration(decorated, bridgeState.tabId);
       }
       for (const item of bridgeState.relayedReadyItems || []) {
+        if (!relayedItemBelongsToTab(item, bridgeState.tabId)) continue;
         sendBridgeItem(item);
         // Relayed runtimes need a local route too, same as the single readyItem
         // above — otherwise they register with the bridge but stay unroutable.
-        rememberRuntimeRegistration(item, tabIdFromRuntimeKey(item?.runtime_key));
+        rememberRuntimeRegistration(item, bridgeState.tabId);
       }
       const pendingOutputFlush = bridgeOutputDeliveryQueue.flush(sendBridgeItem);
       appendBackgroundDiagnosticEvent({
@@ -1847,8 +1867,9 @@ const attachRuntimeToOpenBridge = async ({ bridgeUrl, tabId, readyItem, relayedR
     bridgeState.activeRuntimeTabIds.add(tabId);
   }
   for (const item of relayedReadyItems || []) {
+    if (!relayedItemBelongsToTab(item, tabId)) continue;
     if (sendBridgeItem(item)) {
-      rememberRuntimeRegistration(item, tabIdFromRuntimeKey(item?.runtime_key));
+      rememberRuntimeRegistration(item, tabId);
     }
   }
   appendBackgroundDiagnosticEvent({
@@ -6774,34 +6795,45 @@ const RECONCILE_ALARM = "actions-json-usage-reconcile";
 // Bridge resume. bridgeState and the reconnect timer live only in memory: when the
 // bridge restarts, the socket closes, the idle service worker is suspended (~30 s),
 // and its pending setTimeout reconnect dies with it. Nothing then reconnected until a
-// tab happened to send bridge-connect (observed 2026-11-22: 66 s, or never without a
-// user action). An alarm survives suspension, so it backstops the reconnect; the same
+// tab happened to send bridge-connect, which can take a minute or never happen
+// without a user action. An alarm survives suspension, so it backstops the reconnect; the same
 // check runs once when the worker starts. It is a no-op when the socket is open (and
 // the bridge's heartbeat is fresh) or connecting, or when the extension is not paired.
 const BRIDGE_RESUME_ALARM = "actions-json-bridge-resume";
+const BRIDGE_RESUME_LOGGED_AT_KEY = "actionsJsonBridgeResumeLoggedAt";
 const resumeBridgeIfIdle = async (reason) => {
   if (
     bridgeSocket &&
     (bridgeSocket.readyState === WebSocket.OPEN || bridgeSocket.readyState === WebSocket.CONNECTING) &&
     !bridgeSocketIsStale()
   ) {
+    if (bridgeSocket.readyState === WebSocket.OPEN) {
+      await chrome.storage.session?.remove?.(BRIDGE_RESUME_LOGGED_AT_KEY)?.catch?.(() => {});
+    }
     return { resumed: false, reason: "socket_active" };
   }
   const secret = await loadBridgeHandshakeSecret().catch(() => "");
   if (!secret) return { resumed: false, reason: "not_paired" };
-  // Paired is enough (2026-11-23): a claim made later attaches to the open socket,
+  // Paired is enough: a claim made later attaches to the open socket,
   // and a tab whose page reloaded is replayed on bridge_open. Gating on claims left
   // a paired browser disconnected until a user re-pasted the same secret.
   const bridgeUrl = await loadBridgeUrl().catch(() => null);
   if (!bridgeUrl) return { resumed: false, reason: "no_bridge_url" };
-  await appendBackgroundDiagnosticEvent({
-    type: "transport",
-    name: "background.bridge.resume",
-    ok: true,
-    summary: "Resuming the bridge connection after it was lost.",
-    input: { bridge_url: bridgeUrl, reason, extension_version: chrome.runtime.getManifest().version },
-    output: {},
-  }).catch(() => {});
+  // Session storage, because the worker is often suspended between alarm ticks.
+  const lastLoggedAt = (await chrome.storage.session?.get?.(BRIDGE_RESUME_LOGGED_AT_KEY)
+    ?.catch?.(() => null))?.[BRIDGE_RESUME_LOGGED_AT_KEY] ?? null;
+  const now = Date.now();
+  if (shouldLogBridgeResume(lastLoggedAt, now)) {
+    await chrome.storage.session?.set?.({ [BRIDGE_RESUME_LOGGED_AT_KEY]: now })?.catch?.(() => {});
+    await appendBackgroundDiagnosticEvent({
+      type: "transport",
+      name: "background.bridge.resume",
+      ok: true,
+      summary: "Resuming the bridge connection after it was lost.",
+      input: { bridge_url: bridgeUrl, reason, extension_version: chrome.runtime.getManifest().version },
+      output: {},
+    }).catch(() => {});
+  }
   await connectBackgroundBridge({ bridgeUrl, tabId: null, readyItem: null, relayedReadyItems: [] }, { reconnectAttempt: true });
   return { resumed: true, reason };
 };
@@ -7155,7 +7187,6 @@ const getA11yAnnouncer = () => {
 
 // Every claim attempt is written to the connection log (options page), started and finished, so "nothing happened"
 // is visible: before this, a claim that never ran and a claim that failed silently looked the same
-// (investigation 2026-12-11, an agent driving the popup through computer use could not tell).
 const claimAuthorizedTabLogged = async (message, origin) => {
   const bridgeUrl = message.bridgeUrl || await loadBridgeUrl().catch(() => DEFAULT_BRIDGE_URL);
   const input = { bridge_url: bridgeUrl, tab_id: Number(message.tabId), origin };
@@ -7181,11 +7212,42 @@ chrome.commands?.onCommand?.addListener((command, tab) => {
   (async () => {
     const target = tab?.id ? tab : (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
     if (!target?.id) return;
-    await claimAuthorizedTabLogged({ tabId: target.id }, "keyboard_command");
+    let result;
+    try {
+      result = await claimAuthorizedTabLogged({ tabId: target.id }, "keyboard_command");
+      if (result?.ok !== false) {
+        await waitForBridgeRuntime({ bridgeUrl: await loadBridgeUrl().catch(() => DEFAULT_BRIDGE_URL), runtimeId: result?.runtimeId });
+      }
+    } catch (error) {
+      result = { ok: false, error: error?.message || String(error) };
+    }
+    const badge = takeControlBadge(result);
+    await Promise.all([
+      chrome.action.setBadgeText({ tabId: target.id, text: badge.text }),
+      chrome.action.setBadgeBackgroundColor({ tabId: target.id, color: badge.color }),
+      chrome.action.setTitle({ tabId: target.id, title: badge.title }),
+    ]);
   })().catch((error) => console.warn("actions.json take-control command failed", error));
 });
 
+// Privileged messages (pairing, tab authorization, the agent's key storage) are accepted only from the extension's own
+// pages (popup, options, offscreen agent, agent surface). Content scripts run beside page code, so their sender.url is
+// the page's address and they are refused.
+const isExtensionPageSender = (sender) =>
+  sender?.id === chrome.runtime.id && String(sender?.url || "").startsWith(chrome.runtime.getURL(""));
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  const privileged = [
+    "actions-json:bridge-pairing-updated",
+    "actions-json:authorize-tab",
+    "actions-json:agent-storage-get",
+    "actions-json:agent-storage-set",
+    "actions-json:agent-storage-remove",
+  ];
+  if (privileged.includes(message?.type) && !isExtensionPageSender(sender)) {
+    sendResponse({ ok: false, error: "privileged_message_refused", code: "privileged_message_refused" });
+    return false;
+  }
   if (message?.type === "actions-json:bridge-pairing-updated") {
     const verifyPairing = async () => {
       const stored = await chrome.storage.local.get("bridgeUrl");

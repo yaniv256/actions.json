@@ -63,6 +63,7 @@ rm -f "$out_dir/$artifact_name" "$out_dir/SHA256SUMS.txt"
     src/agent/cloud-store.mjs \
     src/agent/bridge-pairing-settings.mjs \
     src/agent/bridge-connection-log.mjs \
+    src/agent/bridge-resume.mjs \
     src/agent/bridge-runtime-verification.mjs \
     src/agent/corpus-build.mjs \
     src/agent/corpus-embedding.mjs \

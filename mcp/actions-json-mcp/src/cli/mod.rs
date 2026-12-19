@@ -200,8 +200,7 @@ impl ProtocolResult {
         if raw.get("ok").and_then(Value::as_bool) != Some(false) {
             // A call can be delivered (top-level ok) while the browser action itself failed:
             // the primitive's verdict is at /result/output (or /result). Reporting the envelope
-            // as success made a scripted caller believe 94 clicks on absent rows had worked
-            // (2026-11-22). Surface the action's failure, keeping the full result for context.
+            // as success tells a scripted caller that a failed action worked. Surface the action's failure, keeping the full result for context.
             if let Some(failed) = delivered_action_failure(&raw) {
                 let (code, message) = failed;
                 let mut result = Self::failure(classify_code(&code, &raw), &code, message.clone(), request_id);
@@ -2281,7 +2280,7 @@ mod tests {
 
     // The resident stores a rejected direct primitive as {"error":{"error":{code,message,…}}}.
     // Reading only /error/code turned this recoverable policy rejection into an opaque
-    // "operation_failed" with no message (2026-11-22 incident), so a CLI caller had no way
+    // "operation_failed" with no message, so a CLI caller had no way
     // to learn that the call needs policy_exception_report.
     #[test]
     fn nested_bridge_error_code_and_message_survive_translation() {
@@ -2316,7 +2315,7 @@ mod tests {
         assert_eq!(error["message"], "no extension runtime connected");
     }
 
-    // A delivered call whose browser action failed must not report success (2026-11-22).
+    // A delivered call whose browser action failed must not report success.
     #[test]
     fn delivered_call_with_failed_action_is_a_failure() {
         let raw = json!({

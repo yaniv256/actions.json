@@ -13,6 +13,7 @@ import {
   saveBridgePairingSecret,
 } from "./agent/bridge-pairing-settings.mjs";
 import { bridgeConnectionEntries } from "./agent/bridge-connection-log.mjs";
+import { registerRuntimeOrReconnect } from "./agent/bridge-runtime-verification.mjs";
 
 const $ = (id) => document.getElementById(id);
 const FIELDS = ["bucket", "region", "prefix", "accessKeyId", "secretAccessKey"];
@@ -225,9 +226,17 @@ async function renderClaimableTabs() {
       setStatus($("claim-status"), `Connecting ${tab.title || tab.url}...`, true);
       const { bridgeUrl } = await chrome.storage.local.get("bridgeUrl");
       const response = await chrome.runtime.sendMessage({ type: "actions-json:authorize-tab", tabId: tab.id, bridgeUrl });
-      setStatus($("claim-status"), response?.ok
+      let error = response?.ok ? null : response?.error || "no response";
+      if (!error) {
+        await registerRuntimeOrReconnect({
+          bridgeUrl,
+          runtimeId: response.runtimeId,
+          reconnect: () => chrome.runtime.sendMessage({ type: "actions-json:bridge-pairing-updated", bridgeUrl }),
+        }).catch((e) => { error = e?.message || String(e); });
+      }
+      setStatus($("claim-status"), !error
         ? `Connected: ${tab.title || tab.url}.`
-        : `Could not take control: ${response?.error || "no response"}. See the connection log above.`, Boolean(response?.ok));
+        : `Could not take control: ${error}. See the connection log above.`, !error);
       await refreshBridgeConnectionLog();
     });
     const label = document.createElement("span");

@@ -491,7 +491,7 @@ async function installRuntime(page, manifestOverride, options = {}) {
         },
         sendMessage(message, callback) {
           window.__actionsJsonMessages.push({ type: "chrome_runtime_message", message });
-          // content.js never dials the bridge itself (incident 2026-11-23): it asks
+          // content.js never dials the bridge itself: it asks
           // the background with bridge-connect and sends through bridge-protocol.
           // Model that background here so tests keep driving the runtime through
           // window.__actionsJsonWebSocket: dispatching a "message" on it delivers
@@ -2038,8 +2038,8 @@ test("Protoface setting adds avatar mode only to the enabled menu overlay", asyn
 });
 
 test("runtime never dials the bridge from the page, even on http:// and after the bridge drops", async ({ page }) => {
-  // Incident 2026-11-23: on http:// pages content.js opened its own WebSocket, the
-  // bridge refused the page origin (origin_rejected), and the tab never registered.
+  // A WebSocket opened by content.js carries the page origin, which the bridge
+  // refuses (origin_rejected), so the tab would never register.
   await page.route("http://plain-actions-json.test/", (route) =>
     route.fulfill({ contentType: "text/html", body: "<main><h1>Plain http surface</h1></main>" }),
   );

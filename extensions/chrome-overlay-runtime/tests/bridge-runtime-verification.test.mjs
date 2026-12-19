@@ -106,3 +106,25 @@ test("take control reports the reconnect's own cause, and still fails if the tab
   );
   assert.equal(reconnects, 1);
 });
+
+test("take-control badge reports success and failure on the tab", async () => {
+  const { takeControlBadge } = await import("../src/agent/bridge-runtime-verification.mjs");
+  const ok = takeControlBadge({ ok: true });
+  assert.equal(ok.text, "ON");
+  const failed = takeControlBadge({ ok: false, error: "runtime_not_registered" });
+  assert.equal(failed.text, "!");
+  assert.match(failed.title, /runtime_not_registered/);
+});
+
+test("Take control in settings and the keyboard command verify registration before reporting success", async () => {
+  const { readFileSync } = await import("node:fs");
+  const options = readFileSync(new URL("../src/options.js", import.meta.url), "utf8");
+  const handler = options.slice(options.indexOf("actions-json:authorize-tab"));
+  const verify = handler.indexOf("registerRuntimeOrReconnect(");
+  assert.ok(verify > 0 && verify < handler.indexOf("Connected"), "options must verify before saying Connected");
+  const background = readFileSync(new URL("../src/background.js", import.meta.url), "utf8");
+  const command = background.slice(background.indexOf("take-control-of-tab\") return"));
+  const commandBody = command.slice(0, command.indexOf("const isExtensionPageSender"));
+  assert.match(commandBody, /waitForBridgeRuntime\(/);
+  assert.match(commandBody, /takeControlBadge\(/);
+});

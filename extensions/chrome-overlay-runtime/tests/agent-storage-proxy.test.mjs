@@ -8,7 +8,7 @@ import {
 } from "../src/agent/agent-storage-proxy.mjs";
 
 // The background proxies the offscreen hosted agent's storage. It used to
-// forward any key, including bridgeHandshakeSecret (incident 2026-11-23).
+// forward any key, including bridgeHandshakeSecret.
 
 const fakeArea = (initial = {}) => {
   const data = { ...initial };

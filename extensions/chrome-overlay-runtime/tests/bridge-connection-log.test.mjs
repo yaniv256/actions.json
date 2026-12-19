@@ -71,3 +71,14 @@ test("claim attempts show as attempts when started and as failed when they fail 
   assert.equal(entries[0].status, "failed");
   assert.equal(entries[0].detail, "pairing secret missing");
 });
+
+test("connection log skips entries without a string name instead of throwing", () => {
+  const entries = bridgeConnectionEntries([
+    null,
+    { type: "transport", ok: true },
+    { type: "transport", name: 42, ok: true },
+    { timestamp: "2026-07-29T19:30:00.000Z", name: "background.bridge.claim.start", ok: true },
+  ]);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].status, "attempt");
+});

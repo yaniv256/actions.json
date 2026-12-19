@@ -360,7 +360,7 @@ fn default_linux_supervisor_survives_across_cli_invocations() {
         return;
     }
     // This test starts a REAL systemd user service. Run it only when explicitly asked,
-    // so `cargo test` never leaves live services behind (2026-11-22: leaked units).
+    // so `cargo test` never leaves live services behind.
     if std::env::var_os("ACTIONS_JSON_TEST_REAL_SUPERVISOR").is_none() {
         eprintln!("skipping: set ACTIONS_JSON_TEST_REAL_SUPERVISOR=1 to exercise the real systemd supervisor");
         return;

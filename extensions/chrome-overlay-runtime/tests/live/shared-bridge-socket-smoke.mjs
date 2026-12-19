@@ -1,9 +1,9 @@
-// Live smoke for incident 2026-11-24 ("every tab dropped; Take control did not recover, Connect did").
+// Live smoke: a frozen shared bridge socket must not drop every tab, and Take control must recover it.
 //
 // One WebSocket carries every claimed tab. This smoke runs the REAL bridge binary and the
 // unpacked extension in real Chromium, with a TCP proxy between them that can FREEZE the
 // connections it already has (bytes stop, nothing closes) while still accepting new ones.
-// That is what the WSL localhost relay did on 2026-11-24 for two hours.
+// A localhost relay (for example WSL's) can fail this way.
 //   A. a claimed tab that loads a new document keeps the other tab's connection (no socket drop)
 //   B. frozen socket, then "Take control" (authorize + wait for registration): registers
 //   C. frozen socket, no user action: every tab is back within RECOVER_MS

@@ -167,8 +167,8 @@ pub fn read_status(config: &ResidentConfig) -> Result<Option<ResidentStatus>> {
 }
 
 /// Say exactly which identity field differs, with both values, and how to resolve it.
-/// The old message ("different version or configuration") left a caller guessing; on
-/// 2026-11-22 the cause was an install config pinning an older `actions` dictionary path
+/// The old message ("different version or configuration") left a caller guessing; a
+/// common cause is an install config pinning an older `actions` dictionary path
 /// than the MCP launcher's `--actions`.
 pub(crate) fn conflict_message(running: &ResidentStatus, config: &ResidentConfig, who: &str) -> String {
     let mut differences = Vec::new();

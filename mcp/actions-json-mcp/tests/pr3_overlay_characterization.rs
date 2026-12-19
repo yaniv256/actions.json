@@ -212,7 +212,7 @@ async fn bridge_http_routes_refuse_browser_preflight_requests() {
         .is_none());
 }
 
-/// 2026-11-24: a claimed tab that loads a new document announces a NEW runtime id
+/// A claimed tab that loads a new document announces a NEW runtime id
 /// for the same tab on the SAME extension socket. The bridge used to answer by
 /// closing the superseded runtime's socket, which is the socket every other
 /// claimed tab shares.

@@ -1,6 +1,6 @@
-// Live smoke for incident 2026-11-23 ("the extension lost the bridge secret").
+// Live smoke: an http:// tab registers through the background's bridge socket.
 //
-// The secret was never lost. On an http:// page the content script opened its OWN
+// On an http:// page the content script opened its OWN
 // WebSocket to the bridge; the browser stamped it with the PAGE origin, the bridge
 // refused it (origin_rejected) before reading any secret, and the script retried
 // forever. The tab only registered when something made the BACKGROUND reconnect,
@@ -128,8 +128,8 @@ try {
   step(`extension ${extensionId} loaded`);
   allowedOrigin = `chrome-extension://${extensionId}`;
 
-  // onInstalled seeds bridgeUrl with the DEFAULT (ws://127.0.0.1:17345, the
-  // operator's real bridge) after an async read. Pairing before that seed lands
+  // onInstalled seeds bridgeUrl with the DEFAULT (ws://127.0.0.1:17345, where a
+  // locally installed bridge may be listening) after an async read. Pairing before that seed lands
   // gets the URL clobbered, and the resume then dials 17345 with the test secret.
   // Wait for the seed, then pair, then prove the URL stuck.
   const seeded = await waitFor(() => worker.evaluate(async () =>

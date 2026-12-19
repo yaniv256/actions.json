@@ -177,7 +177,7 @@ document.getElementById("authorize").addEventListener("click", async () => {
     setStatus(`Connected and verified. Runtime ${response.runtimeId} is registered.`);
   } catch (error) {
     // Name the cause AND whether a secret is saved; a bare "couldn't connect"
-    // sent the user to re-paste a secret that was never lost (2026-11-23).
+    // leads users to re-paste a secret that is still saved.
     const { paired } = await bridgePairingState(chrome.storage.local).catch(() => ({ paired: false }));
     const status = bridgeFailureStatus({ paired, code: error?.code, message: error?.message || String(error) });
     setStatus(`${status} Open All settings to reconnect or read the connection log.`, true);

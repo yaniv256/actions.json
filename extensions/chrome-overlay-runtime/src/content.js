@@ -5,8 +5,8 @@
   window.__actionsJsonOverlayRuntimeLoaded = true;
 
   const RUNTIME_ID = `actions-json-runtime-${Math.random().toString(36).slice(2)}`;
-  // The bridge socket is owned by the extension background for EVERY page
-  // (2026-11-23 incident): the bridge authorizes /extension upgrades by the
+  // The bridge socket is owned by the extension background for EVERY page:
+  // the bridge authorizes /extension upgrades by the
   // chrome-extension:// Origin, so a socket opened here carries the PAGE origin
   // and is refused (origin_rejected) before any secret is checked. Reconnect is
   // the background's job too; this script never dials the bridge itself.

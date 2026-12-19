@@ -50,6 +50,12 @@ export async function waitForBridgeRuntime({
   ), { code: lastError ? "bridge_unreachable" : "runtime_not_registered" });
 }
 
+// Badge shown on a tab after the keyboard Take control command, which has no page
+// of its own to report the result on.
+export const takeControlBadge = ({ ok, error } = {}) => ok
+  ? { text: "ON", color: "#2f7d32", title: "actions.json: connected and registered with the bridge" }
+  : { text: "!", color: "#b64040", title: `actions.json: could not take control (${error || "unknown error"})` };
+
 // Take control. The socket can look open while nothing it sends arrives, so a tab
 // that does not register gets one rebuild of the connection with the SAVED secret
 // (what Settings > Reconnect does) before the failure is shown.

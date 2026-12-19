@@ -1,7 +1,7 @@
 // Every permission-gated chrome.* API the extension calls must be declared in the manifest.
 // Optional chaining (chrome.alarms?.create?.(...)) makes an undeclared API silently inert:
-// on 2026-11-22 the extension's alarms (expense flush, reconciliation) had never run because
-// "alarms" was missing, and a new bridge-resume alarm would have been inert too.
+// without "alarms" declared, the expense flush, reconciliation and bridge-resume alarms
+// would never run.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";

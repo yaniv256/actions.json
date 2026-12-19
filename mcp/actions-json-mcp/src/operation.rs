@@ -65,7 +65,7 @@ pub enum CanonicalOutcome {
 /// page before post-mutation verification or delivery failed.
 /// The error code from any of the bridge's failure shapes: flat `{error:{code}}`, nested
 /// `{error:{error:{code}}}` (durable operations), routing `{result:{error:{code}}}`, or a
-/// bare top-level `code`. Reading only `/error/code` hid nested reasons (2026-11-22).
+/// bare top-level `code`. Reading only `/error/code` hid nested reasons.
 pub fn error_code_in(payload: &Value) -> Option<&str> {
     ["/error/code", "/error/error/code", "/result/error/code", "/result/error/error/code", "/code"]
         .iter()
