@@ -230,7 +230,7 @@ test("runtime_ready carries a device label (machine/browser, not the site host)"
 });
 
 test("initial bridge registration decorates runtime_ready with complete tab identity", () => {
-  const body = bodyOf("const connectBackgroundBridge = async (state, options = {}) =>", 7000);
+  const body = bodyOf("const openBackgroundBridge = async (state, options = {}) =>", 7000);
   const fallback = body.slice(body.indexOf("registered_count === 0"));
   assert.ok(
     fallback.includes("decorateReadyItemForReplay("),

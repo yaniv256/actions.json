@@ -44,8 +44,27 @@ export async function waitForBridgeRuntime({
     await sleep(pollMs);
   } while (now() < deadline);
 
-  throw new Error(
+  throw Object.assign(new Error(
     lastError?.message
       || `The secure bridge opened, but runtime ${runtimeId} did not register within ${timeoutMs} ms.`,
-  );
+  ), { code: lastError ? "bridge_unreachable" : "runtime_not_registered" });
+}
+
+// Take control. The socket can look open while nothing it sends arrives, so a tab
+// that does not register gets one rebuild of the connection with the SAVED secret
+// (what Settings > Reconnect does) before the failure is shown.
+export async function registerRuntimeOrReconnect({ reconnect, ...options } = {}) {
+  try {
+    return await waitForBridgeRuntime(options);
+  } catch (error) {
+    if (error?.code !== "runtime_not_registered" || typeof reconnect !== "function") throw error;
+    const response = await reconnect();
+    if (!response?.ok) {
+      throw Object.assign(
+        new Error(response?.error?.message || error.message),
+        { code: response?.error?.code || error.code },
+      );
+    }
+    return { ...(await waitForBridgeRuntime(options)), reconnected: true };
+  }
 }

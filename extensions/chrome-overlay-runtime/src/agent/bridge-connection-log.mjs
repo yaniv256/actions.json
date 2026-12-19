@@ -13,7 +13,7 @@ export const bridgeConnectionEntries = (
     .reverse()
     .map((event) => {
       const error = safeText(event?.output?.error_message);
-      const attempt = event.name === "background.bridge.pairing";
+      const attempt = event.name === "background.bridge.pairing" || event.name.endsWith(".start");
       return {
         timestamp: safeText(event.timestamp),
         status: attempt ? "attempt" : event.ok === true ? "connected" : "failed",

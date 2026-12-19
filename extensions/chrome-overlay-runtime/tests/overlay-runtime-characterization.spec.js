@@ -491,6 +491,21 @@ async function installRuntime(page, manifestOverride, options = {}) {
         },
         sendMessage(message, callback) {
           window.__actionsJsonMessages.push({ type: "chrome_runtime_message", message });
+          // content.js never dials the bridge itself (incident 2026-11-23): it asks
+          // the background with bridge-connect and sends through bridge-protocol.
+          // Model that background here so tests keep driving the runtime through
+          // window.__actionsJsonWebSocket: dispatching a "message" on it delivers
+          // an actions-json:bridge-message, exactly as the background does.
+          if (message?.type === "actions-json:bridge-connect") {
+            const bridge = new window.__ActionsJsonFakeBackgroundBridge(message.bridgeUrl);
+            for (const item of [message.readyItem, ...(message.relayedReadyItems || [])]) {
+              if (item) window.__actionsJsonMessages.push(item);
+            }
+            window.__actionsJsonLastBackgroundBridge = bridge;
+          }
+          if (message?.type === "actions-json:bridge-protocol" && message.item) {
+            window.__actionsJsonMessages.push(message.item);
+          }
           if (typeof window.__actionsJsonRuntimeMessageHandler === "function") {
             Promise.resolve(window.__actionsJsonRuntimeMessageHandler(message))
               .then((response) => callback(response))
@@ -529,7 +544,39 @@ async function installRuntime(page, manifestOverride, options = {}) {
         },
       },
     };
-    window.WebSocket = class FakeWebSocket extends EventTarget {
+    // The background's bridge transport as seen by one tab: one per bridge-connect.
+    window.__ActionsJsonFakeBackgroundBridge = class FakeBackgroundBridge extends EventTarget {
+      static OPEN = 1;
+      static CLOSED = 3;
+
+      constructor(url) {
+        super();
+        this.url = url;
+        this.readyState = FakeBackgroundBridge.OPEN;
+        window.__actionsJsonWebSockets = window.__actionsJsonWebSockets || [];
+        window.__actionsJsonWebSockets.push(this);
+        window.__actionsJsonWebSocket = this;
+        this.addEventListener("message", (event) => {
+          if (this.readyState !== FakeBackgroundBridge.OPEN) return;
+          const item = JSON.parse(event.data);
+          for (const listener of window.__actionsJsonRuntimeListeners) {
+            listener({ type: "actions-json:bridge-message", item }, {}, () => {});
+          }
+        });
+      }
+
+      send(raw) {
+        window.__actionsJsonMessages.push(JSON.parse(raw));
+      }
+
+      close() {
+        this.readyState = FakeBackgroundBridge.CLOSED;
+        this.dispatchEvent(new Event("close"));
+      }
+    };
+    // Any socket the PAGE opens is a regression: the bridge refuses page origins.
+    window.__actionsJsonPageSockets = [];
+    window.WebSocket = class PageWebSocket extends EventTarget {
       static OPEN = 1;
       static CONNECTING = 0;
       static CLOSING = 2;
@@ -538,20 +585,14 @@ async function installRuntime(page, manifestOverride, options = {}) {
       constructor(url) {
         super();
         this.url = url;
-        this.readyState = FakeWebSocket.OPEN;
-        window.__actionsJsonWebSockets = window.__actionsJsonWebSockets || [];
-        window.__actionsJsonWebSockets.push(this);
-        window.__actionsJsonWebSocket = this;
-        setTimeout(() => this.dispatchEvent(new Event("open")), 0);
+        this.readyState = PageWebSocket.CONNECTING;
+        window.__actionsJsonPageSockets.push(url);
       }
 
-      send(raw) {
-        window.__actionsJsonMessages.push(JSON.parse(raw));
-      }
+      send() {}
 
       close() {
-        this.readyState = FakeWebSocket.CLOSED;
-        this.dispatchEvent(new Event("close"));
+        this.readyState = PageWebSocket.CLOSED;
       }
     };
   });
@@ -1996,40 +2037,30 @@ test("Protoface setting adds avatar mode only to the enabled menu overlay", asyn
   );
 });
 
-test("runtime reconnects when the bridge WebSocket closes", async ({ page }) => {
-  await installRuntime(page);
+test("runtime never dials the bridge from the page, even on http:// and after the bridge drops", async ({ page }) => {
+  // Incident 2026-11-23: on http:// pages content.js opened its own WebSocket, the
+  // bridge refused the page origin (origin_rejected), and the tab never registered.
+  await page.route("http://plain-actions-json.test/", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<main><h1>Plain http surface</h1></main>" }),
+  );
+  await installRuntime(page, undefined, { pageUrl: "http://plain-actions-json.test/" });
+  await connectRuntime(page);
 
-  await page.evaluate(async () => {
-    const listener = window.__actionsJsonRuntimeListeners[0];
-    await new Promise((resolve) =>
-      listener(
-        {
-          type: "actions-json:connect",
-          bridgeUrl: "ws://127.0.0.1:17345/extension",
-          runtimeKey: "test-tab",
-          authorizationId: "test-auth",
-          extensionVersion: "test",
-        },
-        {},
-        resolve
-      )
-    );
+  const connect = await page.evaluate(() =>
+    window.__actionsJsonMessages.find(
+      (item) => item.type === "chrome_runtime_message" && item.message?.type === "actions-json:bridge-connect",
+    )?.message,
+  );
+  expect(connect).toMatchObject({
+    bridgeUrl: "ws://127.0.0.1:17345/extension",
+    readyItem: { type: "runtime_ready", runtime_key: "test-tab", url: "http://plain-actions-json.test/" },
   });
-  await expect
-    .poll(() => page.evaluate(() => window.__actionsJsonMessages.filter((item) => item.type === "runtime_ready").length))
-    .toBe(1);
 
+  // A dropped bridge is the background's to reconnect; the page must not retry.
   await page.evaluate(() => window.__actionsJsonWebSocket.close());
-
-  await expect
-    .poll(
-      () => page.evaluate(() => window.__actionsJsonWebSockets.length),
-      { timeout: 3000 }
-    )
-    .toBe(2);
-  await expect
-    .poll(() => page.evaluate(() => window.__actionsJsonMessages.filter((item) => item.type === "runtime_ready").length))
-    .toBe(2);
+  await page.waitForTimeout(1500);
+  expect(await page.evaluate(() => window.__actionsJsonPageSockets)).toEqual([]);
+  expect(await page.evaluate(() => window.__actionsJsonWebSockets.length)).toBe(1);
 });
 
 test("HTTPS pages use the extension background bridge socket to avoid mixed content", async ({ page }) => {
@@ -2077,7 +2108,7 @@ test("HTTPS pages use the extension background bridge socket to avoid mixed cont
   });
 
   await expect
-    .poll(() => page.evaluate(() => window.__actionsJsonWebSockets?.length || 0))
+    .poll(() => page.evaluate(() => window.__actionsJsonPageSockets.length))
     .toBe(0);
   await expect
     .poll(() => page.evaluate(() => window.__actionsJsonBackgroundBridgeConnect?.bridgeUrl || null))
@@ -2141,7 +2172,23 @@ test("runtime reconnect preserves an already-open menu overlay without rebuildin
     host.dataset.reconnectMarker = "same-host";
   });
 
-  await page.evaluate(() => window.__actionsJsonWebSocket.close());
+  // The background reconnects the bridge and re-sends connect to the claimed tab.
+  await page.evaluate(async () => {
+    window.__actionsJsonWebSocket.close();
+    await new Promise((resolve) =>
+      window.__actionsJsonRuntimeListeners[0](
+        {
+          type: "actions-json:connect",
+          bridgeUrl: "ws://127.0.0.1:17345/extension",
+          runtimeKey: "test-tab",
+          authorizationId: "test-auth",
+          extensionVersion: "test",
+        },
+        {},
+        resolve,
+      ),
+    );
+  });
 
   await expect
     .poll(() => page.evaluate(() => window.__actionsJsonWebSockets.length), { timeout: 3000 })
@@ -2426,20 +2473,16 @@ test("runtime re-announces relayed bookmarklets after bridge reconnect", async (
     )
     .toBe(1);
 
+  // The background owns the socket: after it reconnects, its claimed-tab replay
+  // asks the tab for the runtimes it relays and re-announces them.
   await page.evaluate(() => window.__actionsJsonWebSocket.close());
-  await expect
-    .poll(() => page.evaluate(() => window.__actionsJsonWebSockets.length), { timeout: 3000 })
-    .toBe(2);
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () =>
-          window.__actionsJsonMessages.filter(
-            (item) => item.type === "runtime_ready" && item.runtime_id === "bookmarklet-test",
-          ).length,
-      ),
-    )
-    .toBe(2);
+  const relayed = await page.evaluate(() => new Promise((resolve) =>
+    window.__actionsJsonRuntimeListeners[0]({ type: "actions-json:relayed-runtime-ready" }, {}, resolve),
+  ));
+  expect(relayed).toMatchObject({
+    ok: true,
+    relayedReadyItems: [{ type: "runtime_ready", runtime_id: "bookmarklet-test" }],
+  });
 });
 
 test("PR3 launcher click reopens the overlay and emits the launcher DOM event", async ({ page }) => {
@@ -6903,7 +6946,9 @@ test("debug.run_javascript delegates arbitrary evaluation to the privileged back
 
   await expect(
     page.evaluate(() =>
-      window.__actionsJsonMessages.find((item) => item.type === "chrome_runtime_message")?.message
+      window.__actionsJsonMessages.find(
+        (item) => item.type === "chrome_runtime_message" && item.message?.type === "actions-json:debug-evaluate",
+      )?.message
     )
   ).resolves.toMatchObject({
     type: "actions-json:debug-evaluate",

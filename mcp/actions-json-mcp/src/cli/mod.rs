@@ -198,16 +198,29 @@ impl ProtocolResult {
 
     fn from_raw(raw: Value, request_id: Option<String>) -> Self {
         if raw.get("ok").and_then(Value::as_bool) != Some(false) {
+            // A call can be delivered (top-level ok) while the browser action itself failed:
+            // the primitive's verdict is at /result/output (or /result). Reporting the envelope
+            // as success made a scripted caller believe 94 clicks on absent rows had worked
+            // (2026-11-22). Surface the action's failure, keeping the full result for context.
+            if let Some(failed) = delivered_action_failure(&raw) {
+                let (code, message) = failed;
+                let mut result = Self::failure(classify_code(&code, &raw), &code, message.clone(), request_id);
+                result.operation_id = string_at(&raw, &["operation_id", "/result/call_id", "call_id"]);
+                result.target_generation = string_at(&raw, &["target_generation"]);
+                result.catalog_revision = string_at(&raw, &["catalog_revision"]);
+                result.result = raw.get("result").cloned();
+                result.error = Some(json!({"code": code, "message": message}));
+                return result;
+            }
             return Self::success(raw, request_id);
         }
-        let code = raw
-            .pointer("/error/code")
-            .and_then(Value::as_str)
-            .unwrap_or("operation_failed");
-        let message = raw
-            .pointer("/error/message")
-            .and_then(Value::as_str)
-            .unwrap_or(code);
+        // The bridge reports failures in more than one shape: flat {error:{code,message}},
+        // nested {error:{error:{code,message}}} (durable operations), and routing failures
+        // at {result:{error:{error:"<reason>"}}}. Take the first real reason found so a
+        // caller never gets a bare "operation_failed" when the bridge said why.
+        let (code, message) = failure_reason(&raw);
+        let code = code.as_str();
+        let message = message.as_str();
         let outcome = classify_code(code, &raw);
         let mut result = Self::failure(outcome, code, message, request_id);
         result.operation_id = string_at(
@@ -223,9 +236,59 @@ impl ProtocolResult {
         if result.status == "accepted" && result.outcome == Outcome::TransportFailure {
             result.operation_id = string_at(&raw, &["operation_id", "/admission/operation_id"]);
         }
-        result.error = raw.get("error").cloned().or(result.error);
+        // Keep the normalized {code,message} on top and the bridge's original error object
+        // under details, so nothing the bridge reported is lost.
+        let original = raw
+            .get("error")
+            .cloned()
+            .or_else(|| raw.pointer("/result/error").cloned());
+        result.error = Some(match original {
+            Some(original) => json!({"code": code, "message": message, "details": original}),
+            None => json!({"code": code, "message": message}),
+        });
         result
     }
+}
+
+/// When a delivered call carries a failed action outcome, return its (code, message).
+fn delivered_action_failure(raw: &Value) -> Option<(String, String)> {
+    for base in ["/result/output", "/result"] {
+        let Some(node) = raw.pointer(base) else { continue };
+        if node.get("ok").and_then(Value::as_bool) == Some(false) {
+            let error = node.get("error").cloned().unwrap_or(Value::Null);
+            let code = error.get("code").and_then(Value::as_str)
+                .or_else(|| error.pointer("/error/code").and_then(Value::as_str))
+                .unwrap_or("action_failed").to_string();
+            let message = error.get("message").and_then(Value::as_str)
+                .or_else(|| error.get("error").and_then(Value::as_str))
+                .or_else(|| error.as_str())
+                .unwrap_or(&code).to_string();
+            return Some((code, message));
+        }
+    }
+    None
+}
+
+/// Find the first concrete failure reason in any of the bridge's error shapes.
+/// Returns (code, message); falls back to "operation_failed" only when no reason exists.
+fn failure_reason(raw: &Value) -> (String, String) {
+    for base in ["/error", "/error/error", "/result/error", "/result/error/error"] {
+        let Some(node) = raw.pointer(base) else { continue };
+        if let Some(code) = node.get("code").and_then(Value::as_str) {
+            let message = node
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or(code)
+                .to_string();
+            return (code.to_string(), message);
+        }
+    }
+    for base in ["/error/error", "/result/error/error", "/error/message", "/error"] {
+        if let Some(reason) = raw.pointer(base).and_then(Value::as_str) {
+            return ("bridge_error".to_string(), reason.to_string());
+        }
+    }
+    ("operation_failed".to_string(), "operation_failed".to_string())
 }
 
 #[derive(Debug, Clone)]
@@ -1992,7 +2055,8 @@ fn classify_code(code: &str, raw: &Value) -> Outcome {
         | "transfer_path_missing"
         | "unknown_action"
         | "unknown_control_operation"
-        | "unknown_flag" => Outcome::InvalidInput,
+        | "unknown_flag"
+        | "policy_exception_report_required" => Outcome::InvalidInput,
 
         "executable_unavailable"
         | "lease_not_found"
@@ -2214,6 +2278,80 @@ fn find_upward(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The resident stores a rejected direct primitive as {"error":{"error":{code,message,…}}}.
+    // Reading only /error/code turned this recoverable policy rejection into an opaque
+    // "operation_failed" with no message (2026-11-22 incident), so a CLI caller had no way
+    // to learn that the call needs policy_exception_report.
+    #[test]
+    fn nested_bridge_error_code_and_message_survive_translation() {
+        let raw = json!({
+            "ok": false,
+            "operation_id": "ajo_test",
+            "status": "terminal",
+            "error": {"error": {
+                "code": "policy_exception_report_required",
+                "message": "Direct primitive calls require policy_exception_report.",
+                "recoverable": true
+            }}
+        });
+        let result = ProtocolResult::from_raw(raw, None);
+        let error = result.error.expect("error preserved");
+        assert_eq!(error["code"], "policy_exception_report_required");
+        assert_eq!(error["message"], "Direct primitive calls require policy_exception_report.");
+        assert_eq!(result.operation_id.as_deref(), Some("ajo_test"));
+        assert_eq!(result.outcome, Outcome::InvalidInput, "a missing report is caller-correctable");
+    }
+
+    // The MCP-style routing failure nests a plain-string reason at /result/error/error.
+    #[test]
+    fn nested_routing_error_string_survives_translation() {
+        let raw = json!({
+            "ok": false,
+            "result": {"ok": false, "status": 409, "error": {"error": "no extension runtime connected"}}
+        });
+        let result = ProtocolResult::from_raw(raw, None);
+        let error = result.error.expect("error preserved");
+        assert_ne!(error["code"], "operation_failed");
+        assert_eq!(error["message"], "no extension runtime connected");
+    }
+
+    // A delivered call whose browser action failed must not report success (2026-11-22).
+    #[test]
+    fn delivered_call_with_failed_action_is_a_failure() {
+        let raw = json!({
+            "ok": true,
+            "operation_id": "ajo_x",
+            "result": {"call_id": "c1", "ok": true, "output": {
+                "ok": false, "primitive": "pointer.click",
+                "error": {"code": "target_not_found", "message": "No visible element matched the locator."}
+            }}
+        });
+        let result = ProtocolResult::from_raw(raw, None);
+        assert!(!result.ok, "a failed action must not be reported as ok");
+        let error = result.error.expect("error present");
+        assert_eq!(error["code"], "target_not_found");
+        assert_eq!(error["message"], "No visible element matched the locator.");
+        assert!(result.result.is_some(), "full result kept for context");
+    }
+
+    #[test]
+    fn delivered_call_with_successful_action_stays_success() {
+        let raw = json!({"ok": true, "result": {"ok": true, "output": {"ok": true, "value": {"clicked": true}}}});
+        let result = ProtocolResult::from_raw(raw, None);
+        assert!(result.ok);
+        assert!(result.error.is_none());
+    }
+
+    #[test]
+    fn flat_error_shape_is_unchanged() {
+        let raw = json!({"ok": false, "error": {"code": "invalid_input", "message": "bad"}});
+        let result = ProtocolResult::from_raw(raw, None);
+        let error = result.error.expect("error preserved");
+        assert_eq!(error["code"], "invalid_input");
+        assert_eq!(error["message"], "bad");
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_resident_is_transferred_to_user_service_ownership() {

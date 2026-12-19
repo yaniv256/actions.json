@@ -212,6 +212,54 @@ async fn bridge_http_routes_refuse_browser_preflight_requests() {
         .is_none());
 }
 
+/// 2026-11-24: a claimed tab that loads a new document announces a NEW runtime id
+/// for the same tab on the SAME extension socket. The bridge used to answer by
+/// closing the superseded runtime's socket, which is the socket every other
+/// claimed tab shares.
+#[tokio::test]
+async fn a_new_document_in_one_tab_keeps_the_shared_extension_socket_open() {
+    let app = app_from_manifest_value(json!({
+        "protocol": "actions.json",
+        "tools": [],
+        "primitive_dictionary": { "primitives": [] }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server_app = app.clone();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, server_app).await.unwrap();
+    });
+    let mut socket = connect_extension_socket(address).await;
+    for (runtime_id, tab) in [
+        ("tab-one-doc-1", "chrome-tab:1"),
+        ("tab-two", "chrome-tab:2"),
+        ("tab-one-doc-2", "chrome-tab:1"),
+    ] {
+        socket
+            .send(Message::Text(
+                json!({
+                    "type": "runtime_ready",
+                    "runtime_id": runtime_id,
+                    "runtime_key": tab,
+                    "url": "https://example.test/"
+                })
+                .to_string(),
+            ))
+            .await
+            .unwrap();
+    }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1500);
+    while let Ok(Some(message)) = tokio::time::timeout_at(deadline, socket.next()).await {
+        match message {
+            Ok(Message::Close(_)) | Err(_) => panic!("the shared extension socket was closed"),
+            Ok(_) => {}
+        }
+    }
+    // tab one's new document plus tab two; the old document is gone.
+    assert_eq!(runtime_count(app.clone()).await, 2);
+    server.abort();
+}
+
 #[tokio::test]
 async fn websocket_disconnect_removes_all_runtimes_registered_on_the_connection() {
     let app = app_from_manifest_value(json!({

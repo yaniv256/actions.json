@@ -63,14 +63,20 @@ pub enum CanonicalOutcome {
 /// Classify the legacy adapter result without changing its wire shape. A
 /// dispatch timeout is indeterminate because the browser may have mutated the
 /// page before post-mutation verification or delivery failed.
+/// The error code from any of the bridge's failure shapes: flat `{error:{code}}`, nested
+/// `{error:{error:{code}}}` (durable operations), routing `{result:{error:{code}}}`, or a
+/// bare top-level `code`. Reading only `/error/code` hid nested reasons (2026-11-22).
+pub fn error_code_in(payload: &Value) -> Option<&str> {
+    ["/error/code", "/error/error/code", "/result/error/code", "/result/error/error/code", "/code"]
+        .iter()
+        .find_map(|path| payload.pointer(path).and_then(Value::as_str))
+}
+
 pub fn classify_legacy_result(status: u16, payload: &Value) -> CanonicalOutcome {
     if (200..300).contains(&status) && payload.get("ok").and_then(Value::as_bool) != Some(false) {
         return CanonicalOutcome::Success;
     }
-    let code = payload
-        .pointer("/error/code")
-        .and_then(Value::as_str)
-        .or_else(|| payload.get("code").and_then(Value::as_str));
+    let code = error_code_in(payload);
     match (status, code) {
         (504, Some("dispatch_timeout")) => CanonicalOutcome::Indeterminate,
         (400 | 422, _) => CanonicalOutcome::InvalidInput,
@@ -224,4 +230,18 @@ fn merge_objects(base: Value, supplied: Value, name: &str) -> Result<Value, Reso
         })?;
     base.extend(supplied.clone());
     Ok(Value::Object(base))
+}
+
+#[cfg(test)]
+mod error_code_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn error_code_in_reads_every_bridge_failure_shape() {
+        assert_eq!(error_code_in(&json!({"error":{"code":"a"}})), Some("a"));
+        assert_eq!(error_code_in(&json!({"error":{"error":{"code":"b"}}})), Some("b"));
+        assert_eq!(error_code_in(&json!({"result":{"error":{"code":"c"}}})), Some("c"));
+        assert_eq!(error_code_in(&json!({"code":"d"})), Some("d"));
+        assert_eq!(error_code_in(&json!({"ok":false})), None);
+    }
 }

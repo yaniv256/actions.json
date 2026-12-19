@@ -166,6 +166,34 @@ pub fn read_status(config: &ResidentConfig) -> Result<Option<ResidentStatus>> {
     }
 }
 
+/// Say exactly which identity field differs, with both values, and how to resolve it.
+/// The old message ("different version or configuration") left a caller guessing; on
+/// 2026-11-22 the cause was an install config pinning an older `actions` dictionary path
+/// than the MCP launcher's `--actions`.
+pub(crate) fn conflict_message(running: &ResidentStatus, config: &ResidentConfig, who: &str) -> String {
+    let mut differences = Vec::new();
+    if running.protocol != IPC_PROTOCOL_VERSION {
+        differences.push(format!("protocol (running {}, this client {})", running.protocol, IPC_PROTOCOL_VERSION));
+    }
+    if running.executable_version != config.executable_version {
+        differences.push(format!(
+            "executable version (running {}, this client {})",
+            running.executable_version, config.executable_version
+        ));
+    }
+    if running.configuration_id != config.configuration_id {
+        differences.push(format!(
+            "configuration (running {}, this client {}; the configuration covers the actions dictionary path, bind, maps and storage root — check that ~/.actions-json/config.json `actions` matches the MCP launcher's --actions)",
+            running.configuration_id.as_deref().unwrap_or("none"),
+            config.configuration_id.as_deref().unwrap_or("none")
+        ));
+    }
+    format!(
+        "resident_configuration_conflict: {who} differs in {}; stop it with `actions-json shutdown` or align the configuration, instead of replacing it implicitly",
+        differences.join("; ")
+    )
+}
+
 /// Race-safe autostart handshake. `start` must spawn the same installed
 /// executable in resident mode and return only after it has begun startup.
 pub async fn ensure_resident<F>(config: &ResidentConfig, start: F) -> Result<StartDisposition>
@@ -180,9 +208,7 @@ where
         {
             return Ok(StartDisposition::AlreadyRunning);
         }
-        bail!(
-            "resident_configuration_conflict: a live resident has a different version or configuration; use the explicit update/restart lifecycle instead of replacing it implicitly"
-        );
+        bail!("{}", conflict_message(&running, config, "a live resident"));
     }
     let acquisition_deadline = tokio::time::Instant::now() + config.startup_timeout;
     let fence = loop {
@@ -196,9 +222,7 @@ where
                     {
                         return Ok(StartDisposition::WaitedForConcurrentStart);
                     }
-                    bail!(
-                        "resident_configuration_conflict: a concurrently started resident has a different version or configuration"
-                    );
+                    bail!("{}", conflict_message(&running, config, "a concurrently started resident"));
                 }
                 if stale_fence_can_be_reclaimed(config)? {
                     reclaim_stale_fence(config)?;
@@ -562,4 +586,23 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
+}
+
+#[cfg(test)]
+mod conflict_message_tests {
+    use super::*;
+    #[test]
+    fn conflict_names_the_field_that_differs() {
+        let running = ResidentStatus { protocol: IPC_PROTOCOL_VERSION, executable_version: "0.1.272".into(), pid: 1, started_at_ms: 0, configuration_id: Some("sha256:aaa".into()) };
+        let config = ResidentConfig { state_dir: std::env::temp_dir(), executable_version: "0.1.272".into(), configuration_id: Some("sha256:bbb".into()), startup_timeout: Duration::from_secs(1) };
+        let message = conflict_message(&running, &config, "a live resident");
+        assert!(message.contains("configuration (running sha256:aaa, this client sha256:bbb"), "{message}");
+        assert!(!message.contains("executable version"), "{message}");
+        let mut other = config;
+        other.executable_version = "0.1.273".into();
+        other.configuration_id = Some("sha256:aaa".into());
+        let message = conflict_message(&running, &other, "a live resident");
+        assert!(message.contains("executable version (running 0.1.272, this client 0.1.273)"), "{message}");
+        assert!(!message.contains("configuration ("), "{message}");
+    }
 }

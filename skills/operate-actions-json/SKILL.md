@@ -97,6 +97,22 @@ Bare `actions-json` and `actions-json run` accept the full versioned envelope:
 Never put a profile token, pairing secret, OpenAI key, or operation body in a
 command-line argument. Use stdin or a literal file redirected to stdin.
 
+### Direct primitives need a policy exception report
+
+Site actions (from the target's site map) are the intended path. Generic **direct
+primitives** — `page.info`, `dom.snapshot_text`, `locator.*`, `pointer.*`,
+`browser.screenshot`, and the rest of the primitive catalog — are refused with
+`invalid_input` / `policy_exception_report_required` unless the arguments carry a
+`policy_exception_report` explaining why no site action fits:
+
+```sh
+printf '%s\n' '{"policy_exception_report":{"kind":"generic","intended_tool":"page.info","actions_json_path":"none","reason":"no site action reads the page title"}}' |
+  actions-json page.info --target-id "$target_id"
+```
+
+`kind` is `generic` or `debugger`. The report is stripped before dispatch and recorded
+for review. If a site action covers the need, use it instead.
+
 ## Compose streams
 
 `actions-json stream` consumes NDJSON and emits exactly one result per nonblank

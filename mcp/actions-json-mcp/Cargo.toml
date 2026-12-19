@@ -1,6 +1,6 @@
 [package]
 name = "actions-json-mcp"
-version = "0.1.272"
+version = "0.1.275"
 edition = "2021"
 
 [dependencies]

@@ -359,10 +359,24 @@ fn default_linux_supervisor_survives_across_cli_invocations() {
     if !runtime_dir.join("bus").exists() {
         return;
     }
+    // This test starts a REAL systemd user service. Run it only when explicitly asked,
+    // so `cargo test` never leaves live services behind (2026-11-22: leaked units).
+    if std::env::var_os("ACTIONS_JSON_TEST_REAL_SUPERVISOR").is_none() {
+        eprintln!("skipping: set ACTIONS_JSON_TEST_REAL_SUPERVISOR=1 to exercise the real systemd supervisor");
+        return;
+    }
 
     let state = TempDir::new().unwrap();
     let manifest = state.path().join("actions.json");
     std::fs::write(&manifest, r#"{"protocol":"actions.json","tools":[]}"#).unwrap();
+    // Shut the service down even if an assertion below panics.
+    struct ShutdownOnDrop<'a>(&'a TempDir, std::path::PathBuf);
+    impl Drop for ShutdownOnDrop<'_> {
+        fn drop(&mut self) {
+            let _ = run_in_managed(self.0, &self.1, &["shutdown"]);
+        }
+    }
+    let _guard = ShutdownOnDrop(&state, manifest.clone());
     let (code, stdout, stderr) = run_in_managed(
         &state,
         &manifest,

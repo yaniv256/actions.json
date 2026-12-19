@@ -299,6 +299,7 @@
       </p>
       <div class="button-row">
         <button id="save-bridge-pairing">Connect coding agent</button>
+        <button id="reconnect-bridge" class="secondary">Reconnect with saved secret</button>
         <button id="remove-bridge-pairing" class="secondary">Remove secret</button>
       </div>
       <div id="bridge-pairing-status" role="status" aria-live="polite"></div>
@@ -316,6 +317,19 @@
         aria-label="Recent bridge connection attempts"
         aria-live="polite"
       ></ol>
+    </section>
+
+    <h2>Take control of a tab</h2>
+    <section class="card">
+      <p class="note">
+        Every open website tab, with a button to connect it to your coding agent. This does the same as
+        "Take control of this tab" in the extension menu, without the menu. Keyboard: Alt+Shift+K on the tab.
+      </p>
+      <div class="button-row">
+        <button id="refresh-tabs" class="secondary">Refresh tabs</button>
+      </div>
+      <p id="claim-status" class="note" aria-live="polite"></p>
+      <ul id="claimable-tabs" class="connection-log" aria-label="Open website tabs"></ul>
     </section>
 
     <h2>What happens next</h2>

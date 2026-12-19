@@ -7,6 +7,8 @@
 import { createCloudStore } from "./agent/cloud-store.mjs";
 import {
   bridgePairingState,
+  pairingLine,
+  reconnectBridgeWithSavedSecret,
   removeBridgePairingSecret,
   saveBridgePairingSecret,
 } from "./agent/bridge-pairing-settings.mjs";
@@ -101,13 +103,27 @@ async function load() {
   if (stored.actionsJsonUsageReadKey) $("usageReadKey").value = stored.actionsJsonUsageReadKey;
   $("bridgeUrl").value = stored.bridgeUrl || "ws://127.0.0.1:17345/extension";
   const pairing = await bridgePairingState(chrome.storage.local);
-  setStatus(
-    $("bridge-pairing-status"),
-    pairing.paired ? "A bridge secret is saved on this browser." : "No bridge secret is saved.",
-    pairing.paired,
-  );
+  setStatus($("bridge-pairing-status"), pairingLine(pairing.paired), pairing.paired);
+  $("reconnect-bridge").disabled = !pairing.paired;
   await refreshBridgeConnectionLog();
 }
+
+$("reconnect-bridge").addEventListener("click", async () => {
+  const bridgeUrl = $("bridgeUrl").value.trim();
+  if (!/^wss?:\/\//i.test(bridgeUrl)) {
+    setStatus($("bridge-pairing-status"), "Enter a ws:// or wss:// bridge URL.", false);
+    return;
+  }
+  await chrome.storage.local.set({ bridgeUrl });
+  setStatus($("bridge-pairing-status"), "Reconnecting with the saved secret…", true);
+  const result = await reconnectBridgeWithSavedSecret({
+    storageArea: chrome.storage.local,
+    runtime: chrome.runtime,
+    bridgeUrl,
+  });
+  setStatus($("bridge-pairing-status"), result.message, result.ok);
+  await refreshBridgeConnectionLog();
+});
 
 $("save-bridge-pairing").addEventListener("click", async () => {
   const bridgeUrl = $("bridgeUrl").value.trim();
@@ -123,6 +139,7 @@ $("save-bridge-pairing").addEventListener("click", async () => {
     value: $("bridgeHandshakeSecret").value,
     bridgeUrl,
   });
+  $("reconnect-bridge").disabled = !(await bridgePairingState(chrome.storage.local)).paired;
   if (result.ok) {
     $("bridgeHandshakeSecret").value = "";
     setStatus(
@@ -142,6 +159,7 @@ $("remove-bridge-pairing").addEventListener("click", async () => {
     runtime: chrome.runtime,
   });
   $("bridgeHandshakeSecret").value = "";
+  $("reconnect-bridge").disabled = true;
   setStatus($("bridge-pairing-status"), "Bridge secret removed. Connections now fail closed.", true);
   await refreshBridgeConnectionLog();
 });
@@ -189,5 +207,36 @@ $("save-usage").addEventListener("click", async () => {
     setStatus($("usage-status"), "Usage-read key removed.", true);
   }
 });
+
+async function renderClaimableTabs() {
+  const list = $("claimable-tabs");
+  list.replaceChildren();
+  const tabs = (await chrome.tabs.query({})).filter((t) => /^https?:\/\//i.test(t.url || ""));
+  if (!tabs.length) {
+    setStatus($("claim-status"), "No website tabs are open. Open the site you want the agent to work on, then refresh.", false);
+    return;
+  }
+  for (const tab of tabs) {
+    const item = document.createElement("li");
+    const button = document.createElement("button");
+    button.textContent = "Take control";
+    button.setAttribute("aria-label", `Take control of ${tab.title || tab.url}`);
+    button.addEventListener("click", async () => {
+      setStatus($("claim-status"), `Connecting ${tab.title || tab.url}...`, true);
+      const { bridgeUrl } = await chrome.storage.local.get("bridgeUrl");
+      const response = await chrome.runtime.sendMessage({ type: "actions-json:authorize-tab", tabId: tab.id, bridgeUrl });
+      setStatus($("claim-status"), response?.ok
+        ? `Connected: ${tab.title || tab.url}.`
+        : `Could not take control: ${response?.error || "no response"}. See the connection log above.`, Boolean(response?.ok));
+      await refreshBridgeConnectionLog();
+    });
+    const label = document.createElement("span");
+    label.textContent = ` ${tab.title || ""} (${tab.url})`;
+    item.append(button, label);
+    list.append(item);
+  }
+}
+$("refresh-tabs").addEventListener("click", () => renderClaimableTabs().catch((e) => setStatus($("claim-status"), e.message, false)));
+renderClaimableTabs().catch((e) => setStatus($("claim-status"), e.message, false));
 
 load();

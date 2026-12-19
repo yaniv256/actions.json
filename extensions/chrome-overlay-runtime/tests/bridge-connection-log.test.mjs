@@ -61,3 +61,13 @@ test("connection log is newest-first and bounded", () => {
     "event 22",
   ]);
 });
+
+test("claim attempts show as attempts when started and as failed when they fail (2026-12-11 claim visibility)", () => {
+  const entries = bridgeConnectionEntries([
+    { name: "background.bridge.claim.start", ok: true, summary: "Taking control of tab 7 (keyboard_command).", timestamp: "2026-12-11T11:00:00Z", input: { bridge_url: "ws://127.0.0.1:17345/extension" } },
+    { name: "background.bridge.claim", ok: false, summary: "Taking control of tab 7 failed.", timestamp: "2026-12-11T11:00:01Z", output: { error_message: "pairing secret missing" } },
+  ]);
+  assert.equal(entries[1].status, "attempt");
+  assert.equal(entries[0].status, "failed");
+  assert.equal(entries[0].detail, "pairing secret missing");
+});

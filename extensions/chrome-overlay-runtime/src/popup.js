@@ -1,7 +1,8 @@
 import { DEFAULT_MODEL } from "./agent/realtime-model.mjs";
 import { PILL_COLOR_PROPERTIES } from "./agent/pill-presentation.mjs";
 import { resolveSessionPresentation } from "./agent/popup-presentation.mjs";
-import { waitForBridgeRuntime } from "./agent/bridge-runtime-verification.mjs";
+import { registerRuntimeOrReconnect } from "./agent/bridge-runtime-verification.mjs";
+import { bridgeFailureStatus, bridgePairingState } from "./agent/bridge-pairing-settings.mjs";
 import {
   getOverlaySettings,
   saveOverlaySettings,
@@ -142,9 +143,10 @@ async function authorizeCurrentTab() {
   if (!response?.ok) {
     throw new Error(response?.error || "Authorization failed");
   }
-  await waitForBridgeRuntime({
+  await registerRuntimeOrReconnect({
     bridgeUrl,
     runtimeId: response.runtimeId,
+    reconnect: () => chrome.runtime.sendMessage({ type: "actions-json:bridge-pairing-updated", bridgeUrl }),
   });
   return { tab, bridgeUrl, response };
 }
@@ -174,7 +176,11 @@ document.getElementById("authorize").addEventListener("click", async () => {
     const { response } = await authorizeCurrentTab();
     setStatus(`Connected and verified. Runtime ${response.runtimeId} is registered.`);
   } catch (error) {
-    setStatus(`${error.message || String(error)} Open All settings for the connection log.`, true);
+    // Name the cause AND whether a secret is saved; a bare "couldn't connect"
+    // sent the user to re-paste a secret that was never lost (2026-11-23).
+    const { paired } = await bridgePairingState(chrome.storage.local).catch(() => ({ paired: false }));
+    const status = bridgeFailureStatus({ paired, code: error?.code, message: error?.message || String(error) });
+    setStatus(`${status} Open All settings to reconnect or read the connection log.`, true);
   }
 });
 
