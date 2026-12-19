@@ -2582,8 +2582,13 @@ mod tests {
             Some(&json!(false))
         );
         fs::create_dir_all(root.path().join("updates")).unwrap();
+        let candidate_name = if cfg!(windows) {
+            "actions-json.exe"
+        } else {
+            "actions-json"
+        };
         fs::write(
-            root.path().join("updates/actions-json"),
+            root.path().join("updates").join(candidate_name),
             b"verified candidate",
         )
         .unwrap();

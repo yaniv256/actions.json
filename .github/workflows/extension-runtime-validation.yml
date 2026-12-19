@@ -98,7 +98,7 @@ jobs:
           if ($errors.Count -gt 0) { throw ($errors | Out-String) }
 
   characterize-extension-runtime:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # Playwright 1.60 cannot install deps on ubuntu-latest (26.04)
     steps:
       - uses: actions/checkout@v4
         with:

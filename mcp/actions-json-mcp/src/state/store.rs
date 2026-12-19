@@ -103,6 +103,10 @@ if ($bad.Count -ne 0) { throw 'non-owner ACL entries remain' }
             "-Command",
             script,
         ])
+        // A parent PowerShell 7 (pwsh) exports its own PSModulePath; Windows
+        // PowerShell 5.1 then cannot load Microsoft.PowerShell.Security and
+        // Set-Acl fails. Let powershell.exe rebuild its default module path.
+        .env_remove("PSModulePath")
         .env("ACTIONS_JSON_PROTECT_PATH", path)
         .env("ACTIONS_JSON_PROTECT_KIND", kind)
         .output()
@@ -128,12 +132,28 @@ pub(crate) fn refuse_symlink(path: &Path) -> Result<()> {
     }
 }
 
+/// System symlinks such as macOS `/var -> private/var` and `/tmp -> private/tmp`
+/// are owned by root; only root could have planted them, so they are not an
+/// attacker-controlled redirection. Symlinks owned by anyone else are refused.
+#[cfg(unix)]
+fn is_root_owned_symlink(metadata: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    metadata.uid() == 0
+}
+
+#[cfg(not(unix))]
+fn is_root_owned_symlink(_metadata: &fs::Metadata) -> bool {
+    false
+}
+
 fn refuse_symlink_components(path: &Path) -> Result<()> {
     let mut current = PathBuf::new();
     for component in path.components() {
         current.push(component.as_os_str());
         match fs::symlink_metadata(&current) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
+            Ok(metadata)
+                if metadata.file_type().is_symlink() && !is_root_owned_symlink(&metadata) =>
+            {
                 bail!("refusing symlink path component: {}", current.display())
             }
             Ok(_) => {}
