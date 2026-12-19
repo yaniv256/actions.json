@@ -1,0 +1,105 @@
+{
+  "protocol": "actions.json",
+  "version": 1,
+  "surface": {
+    "kind": "desktop",
+    "app": "EpicGamesLauncher.exe",
+    "window_title": "Epic Games Launcher",
+    "name": "Epic Games Launcher (Tauri/WebView2), Windows, driven through UIA"
+  },
+  "tools": [
+    {
+      "name": "launcher.develop.open",
+      "description": "Open the Develop page (Unreal Engine, Twinmotion, RealityScan).",
+      "workflow": {
+        "version": 1,
+        "steps": [
+          {
+            "id": "win",
+            "primitive": "desktop.window",
+            "args": {}
+          },
+          {
+            "id": "open",
+            "primitive": "desktop.click",
+            "args": {
+              "target": {
+                "role": "Hyperlink",
+                "name": "Develop"
+              }
+            }
+          }
+        ]
+      },
+      "postcondition": {
+        "primitive": "check.document_url",
+        "args": {
+          "contains": "/develop",
+          "timeout_s": 5
+        }
+      }
+    },
+    {
+      "name": "launcher.library.open",
+      "description": "Open the Library page (installed games and apps).",
+      "workflow": {
+        "version": 1,
+        "steps": [
+          {
+            "id": "win",
+            "primitive": "desktop.window",
+            "args": {}
+          },
+          {
+            "id": "open",
+            "primitive": "desktop.click",
+            "args": {
+              "target": {
+                "role": "Hyperlink",
+                "name": "Library"
+              }
+            }
+          }
+        ]
+      },
+      "postcondition": {
+        "primitive": "check.document_url",
+        "args": {
+          "contains": "/library",
+          "timeout_s": 5
+        }
+      }
+    },
+    {
+      "name": "launcher.unreal.install",
+      "description": "Start installing Unreal Engine from the Develop page. After the license step, which the user accepts, success is proven outside the GUI: the install folder appears (default $WIN_HOME/Epic Games).",
+      "workflow": {
+        "version": 1,
+        "steps": [
+          {
+            "id": "win",
+            "primitive": "desktop.window",
+            "args": {}
+          },
+          {
+            "id": "install",
+            "primitive": "desktop.click",
+            "args": {
+              "target": {
+                "role": "Button",
+                "name": "Install Unreal Engine"
+              }
+            }
+          }
+        ]
+      },
+      "postcondition": {
+        "primitive": "check.path_exists",
+        "args": {
+          "path": "$WIN_HOME/Epic Games",
+          "timeout_s": 60
+        }
+      }
+    }
+  ]
+}
