@@ -31,3 +31,14 @@ The downloaded macOS archives join the Linux, Windows, and extension assets
 before the signed release manifest is created. They therefore remain covered
 by the same local signing key, complete-asset postcondition, draft staging,
 remote byte comparison, and final publication gate as every other asset.
+
+## npm wrapper binary pin
+
+`@actions-json/bridge` downloads the release named by `bridgeBinaryVersion` in
+`adapters/npm-bridge/package.json`, independent of the wrapper's `version`.
+After a stable release is published, `release-binaries.sh` calls
+`scripts/pin-npm-bridge-binary.mjs <version>`, which verifies the published
+assets, `SHA256SUMS.txt` and signed manifest before rewriting the pin. The edit
+is left uncommitted because the release commit is immutable; commit it in a
+follow-up before publishing the wrapper. `adapters/npm-bridge/test/install.test.js`
+fails CI whenever the pin names an incomplete or missing release.

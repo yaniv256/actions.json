@@ -8,7 +8,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const pkg = require('../package.json');
 const { packageVersion } = require('../lib/install');
-const { downloadUrl, SUPPORTED } = require('../lib/platform');
+const { downloadUrl, checksumsUrl, manifestUrl, signatureUrl, assetFileName, SUPPORTED } = require('../lib/platform');
 
 test('the binary pin is explicit and syntactically valid', () => {
   assert.strictEqual(packageVersion(), pkg.bridgeBinaryVersion);
@@ -28,6 +28,30 @@ test('every supported binary asset exists in the pinned GitHub release', async (
     [],
     `missing pinned release assets: ${JSON.stringify(results, null, 2)}`
   );
+});
+
+test('the pin is decoupled from the wrapper version and names a release tag', () => {
+  // The wrapper version may move without a binary release; only
+  // scripts/pin-npm-bridge-binary.mjs moves bridgeBinaryVersion.
+  assert.match(downloadUrl(packageVersion(), 'linux-x64'),
+    new RegExp(`/releases/download/extension-v${packageVersion().replace(/\./g, '\\.')}/actions-json-${packageVersion().replace(/\./g, '\\.')}-linux-x64\\.tar\\.gz$`));
+  assert.ok(checksumsUrl(packageVersion()).endsWith(`/extension-v${packageVersion()}/SHA256SUMS.txt`));
+});
+
+test('the pinned release publishes checksums and a signed manifest covering every asset', async () => {
+  const version = packageVersion();
+  for (const url of [manifestUrl(version), signatureUrl(version)]) {
+    const response = await fetch(url, { method: 'HEAD', redirect: 'follow' });
+    assert.strictEqual(response.status, 200, url);
+  }
+  const response = await fetch(checksumsUrl(version), { redirect: 'follow' });
+  assert.strictEqual(response.status, 200, checksumsUrl(version));
+  const sums = await response.text();
+  for (const slug of new Set(Object.values(SUPPORTED))) {
+    const file = assetFileName(version, slug);
+    assert.ok(sums.split('\n').some((line) => /^[0-9a-f]{64}\s+\*?(\S+)$/.test(line) && line.trim().endsWith(file)),
+      `SHA256SUMS.txt of extension-v${version} does not list ${file}`);
+  }
 });
 
 test('the packed npm artifact installs and reports its wrapper version in isolation', () => {

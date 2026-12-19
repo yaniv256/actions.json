@@ -381,6 +381,14 @@ if [[ "$no_upload" == 0 ]]; then
     echo "release visibility postcondition failed" >&2; exit 1;
   }
   log "verified and published — ${tag} on ${repo} at ${release_commit}"
+  # The npm wrapper downloads the release named by bridgeBinaryVersion, not its
+  # own version. Move the pin now that the release provably exists; the edit is
+  # left uncommitted (the release commit is immutable) and must be committed
+  # before the next npm publish of @actions-json/bridge.
+  if [[ "$channel" == "stable" && "$tag" == "extension-v${version}" ]]; then
+    node "$repo_root/scripts/pin-npm-bridge-binary.mjs" "$version"
+    log "commit adapters/npm-bridge/package.json (bridgeBinaryVersion=${version}) before publishing the npm wrapper"
+  fi
 else
   log "skipped upload (--no-upload)"
 fi
