@@ -18,6 +18,7 @@ fn run(arguments: &[&str], stdin: &str) -> (i32, String, String) {
         .env("ACTIONS_JSON_STATE_DIR", state.path())
         .env("ACTIONS_JSON_RESIDENT_SUPERVISOR", "direct")
         .env("HOME", state.path())
+        .env("USERPROFILE", state.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -50,6 +51,7 @@ fn run_in(
         .env("ACTIONS_JSON_BIND", "127.0.0.1:0")
         .env("ACTIONS_JSON_RESIDENT_SUPERVISOR", "direct")
         .env("HOME", state.path())
+        .env("USERPROFILE", state.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -82,6 +84,7 @@ fn run_in_managed(
         .env("ACTIONS_JSON_BIND", "127.0.0.1:0")
         .env_remove("ACTIONS_JSON_RESIDENT_SUPERVISOR")
         .env("HOME", state.path())
+        .env("USERPROFILE", state.path())
         .output()
         .unwrap();
     (

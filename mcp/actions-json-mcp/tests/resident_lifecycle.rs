@@ -356,6 +356,7 @@ async fn exact_binary_resident_serves_canonical_read_and_stops_without_orphan() 
             temp.path().join("durable.sqlite3"),
         )
         .env("HOME", temp.path())
+        .env("USERPROFILE", temp.path())
         .stdout(Stdio::null())
         .stderr(Stdio::from(stderr))
         .spawn()
