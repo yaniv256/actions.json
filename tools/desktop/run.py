@@ -13,7 +13,7 @@ Workflow steps use these primitives (everything a step learns is in steps.<id>.o
   check.path_exists  {path, timeout_s?}                 -> {exists, waited_s}   (a postcondition OUTSIDE the GUI; $WIN_HOME expands)
   wait               {seconds}
 Every step is appended to an attempt log (~/.local/state/actions-json/desktop/<app>-<date>.log, or $AJ_DESKTOP_LOG):
-a click whose effect is not proven by a check is a question, not a success (skills/computer-use-field).
+a click whose effect is not proven by a check is a question, not a success (docs/desktop-surface.md, field notes).
 Runs from WSL against the Windows desktop through cua-driver (https://github.com/trycua/cua) and its session daemon.
 Only {role, name} targets and documented primitives: no scripts in the map.
 """
