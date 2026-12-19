@@ -30,7 +30,8 @@ UI Automation), not CSS selectors.
 | `desktop.window` | `app?`, `title_contains?` (default: the surface) | `pid`, `window_id`, `title` |
 | `desktop.snapshot` | none | `snapshot_id`, `capture_id`, `element_count` |
 | `desktop.click` | `target: {role, name}`, `route?`: `invoke` (default, UIA, background) or `foreground` | the target and the driver's result |
-| `check.path_exists` | `path` (`$WIN_HOME` expands), `timeout_s?` | `exists`, `waited_s` |
+| `check.path_exists` | `path` (only `$WIN_HOME` expands), `timeout_s?` | `exists`, `waited_s` |
+| `check.document_url` | `contains`, `timeout_s?` | `matches`, `url`: the page address a WebView app (Tauri, Electron, WebView2) exposes in its accessibility tree |
 | `wait` | `seconds` | |
 
 A target is a role and an exact accessible name, the same pair a screen reader announces. The runtime resolves it fresh
@@ -42,6 +43,10 @@ A click on a desktop app can report success while nothing happened: a dialog int
 foreground, or the captured picture was stale. A desktop action proves its effect with a check that does not go through
 the screen (a folder appears, a process starts, a file grows). The field notes below are the investigation procedure for
 clicks whose effect could not be confirmed.
+
+## Exit codes
+
+0 the postcondition held · 1 a step failed · 3 the postcondition failed · 4 no postcondition declared, so the effect is unverified.
 
 ## Running it
 
@@ -62,45 +67,30 @@ postcondition rather than named; the `foreground` route is passed to the driver 
 
 ## Field notes: investigate a click you could not confirm
 
-A computer-use skill teaches the action vocabulary and the escalation ladder. This one covers what to do when
-the ladder doesn't settle it, on a Windows desktop driven from WSL. It exists because an agent spent most of an hour on the Epic Games launcher sending
-clicks, re-capturing and climbing the ladder, without ever knowing which clicks landed.
+A desktop click can be sent and still do nothing. Before sending more input after an unconfirmed click, answer these,
+and write each answer in the attempt log. Each rules out a different cause.
 
-### The rule: a click whose effect I can't see is a question, not a retry
+1. **Is the capture fresh?** Screen captures can freeze. Find something that must change (a clock, a timer, a progress
+   bar) or compare two captures a few seconds apart. If the picture is the same while time moved, it is stale; draw no
+   conclusion from it.
+2. **Did the world change, measured outside the GUI?** A folder appearing, a process starting, a file growing, the app's
+   page address (`check.document_url`). One such check beats many captures.
+3. **Which window was really in front?** A foreground click can be refused because another window holds the foreground,
+   often an always-on-top overlay. Name that window (`list_windows`) before retrying; if it keeps the foreground, say so
+   instead of retrying.
+4. **Which coordinate space?** Screenshot pixels and native desktop pixels differ, and the scale can change between
+   captures of the same window. Convert from the current capture, or click by `{role, name}`.
+5. **Accessibility route or pixel route?** On Windows a `{role, name}` click is a UI Automation Invoke. Some embedded
+   browser apps expose a button but ignore Invoke; if the world did not change (check 2), try a foreground pixel click at
+   the converted coordinate, not another Invoke.
 
-After any `effect: unverifiable` or a failed rung, run these checks before sending more input, and write each result in
-the attempt log (below). Each answers a different cause.
+Stop after two rounds that change nothing, report what each check found, and hand the click to the user with the exact
+button name.
 
-1. **Is the capture fresh?** Captures can freeze: on 2026-12-18 the launcher's own "Connected 38m 15s" timer stayed the
-   same across five captures over minutes, so every "nothing changed" I read was a stale picture. Find something on screen
-   that must change (a clock, a timer, a progress bar), or compare two captures' files a few seconds apart. Same picture
-   while the world's clock moved = stale; trust no conclusion drawn from it.
-2. **Did the world change, measured outside the GUI?** The install folder appearing (`ls "/mnt/c/Program Files/Epic
-   Games"`), a process starting (`tasklist.exe`), a file growing, a log line. One such check beats ten captures.
-3. **Which window was really in front?** `foreground_unavailable ... actual foreground HWND 0x...` means another window
-   held the foreground. Name it before retrying (`list_windows`, or GetForegroundWindow through `powershell.exe`). On the desktop this was written on, the candidates are always-on-top overlays (`Meta Virtual Monitor`, `Virtual Desktop Monitor`, the `wv_1001`
-   webview). A window that keeps taking the foreground defeats every foreground rung; say so instead of climbing again.
-4. **Coordinates: which space?** `coordinate=` is in the LAST capture's screenshot pixels; element bounds are printed in
-   native desktop pixels, and the scale changes between captures of the same window (2.22 then 4.59 on 2026-12-18).
-   Convert from the current capture, or click by `element=`. A coordinate copied from the bounds text lands far off (it
-   opened the account panel).
-5. **Accessibility route vs pixel route.** `element=` on Windows is a UIA Invoke; a Chromium/CEF app (the Epic launcher)
-   may expose the button yet ignore Invoke. If Invoke leaves the world unchanged (check 2), the next rung is a foreground
-   pixel click at the converted coordinate, not another Invoke.
+### Notes
 
-Stop after two rounds that change nothing in the world, report what each check found, and hand the one click to the user
-with the exact button name.
-
-### The attempt log
-
-One line per input in `~/.local/state/actions-json/desktop/<app>-<date>.log` (the runner writes it): time, action, route (UIA invoke, background
-pixel, foreground pixel), target, verdict, and the outside check. Patterns across lines (every Invoke unverifiable, every
-foreground blocked by the same HWND) show what a single retry never does. When a failure repeats across sessions, run the
-incident-investigation skill on the log.
-
-### Known on the desktop this was written on
-
-- Start a Windows program from WSL with an interactive scheduled task (`/IT`, see the computer-use skill); `Start-Process` and
-  `explorer.exe` from WSL run it in Session 0, invisible to the user and to captures.
-- Epic Games launcher (CEF): the element tree appears only after it finishes loading (the first captures had 0 elements).
-  Sign-ins, account linking and license acceptance belong to the user.
+- From WSL, a Windows program started with `Start-Process` or `explorer.exe` can land in a non-interactive session,
+  invisible to the user and to captures; an interactive scheduled task (`schtasks /IT`) starts it on the desktop.
+- Embedded browser apps (the Epic Games Launcher is a Tauri/WebView2 app) build their accessibility tree only after the
+  page loads; an empty tree right after launch means wait, not failure.
+- Sign-ins, account linking and license acceptance belong to the user.

@@ -14,9 +14,60 @@
       "workflow": {
         "version": 1,
         "steps": [
-          { "id": "win", "primitive": "desktop.window", "args": {} },
-          { "id": "open", "primitive": "desktop.click", "args": { "target": { "role": "Hyperlink", "name": "Develop" } } }
+          {
+            "id": "win",
+            "primitive": "desktop.window",
+            "args": {}
+          },
+          {
+            "id": "open",
+            "primitive": "desktop.click",
+            "args": {
+              "target": {
+                "role": "Hyperlink",
+                "name": "Develop"
+              }
+            }
+          }
         ]
+      },
+      "postcondition": {
+        "primitive": "check.document_url",
+        "args": {
+          "contains": "/develop",
+          "timeout_s": 5
+        }
+      }
+    },
+    {
+      "name": "launcher.library.open",
+      "description": "Open the Library page (installed games and apps).",
+      "workflow": {
+        "version": 1,
+        "steps": [
+          {
+            "id": "win",
+            "primitive": "desktop.window",
+            "args": {}
+          },
+          {
+            "id": "open",
+            "primitive": "desktop.click",
+            "args": {
+              "target": {
+                "role": "Hyperlink",
+                "name": "Library"
+              }
+            }
+          }
+        ]
+      },
+      "postcondition": {
+        "primitive": "check.document_url",
+        "args": {
+          "contains": "/library",
+          "timeout_s": 5
+        }
       }
     },
     {
@@ -25,11 +76,30 @@
       "workflow": {
         "version": 1,
         "steps": [
-          { "id": "win", "primitive": "desktop.window", "args": {} },
-          { "id": "install", "primitive": "desktop.click", "args": { "target": { "role": "Button", "name": "Install Unreal Engine" } } }
+          {
+            "id": "win",
+            "primitive": "desktop.window",
+            "args": {}
+          },
+          {
+            "id": "install",
+            "primitive": "desktop.click",
+            "args": {
+              "target": {
+                "role": "Button",
+                "name": "Install Unreal Engine"
+              }
+            }
+          }
         ]
       },
-      "postcondition": { "primitive": "check.path_exists", "args": { "path": "$WIN_HOME/Epic Games", "timeout_s": 60 } }
+      "postcondition": {
+        "primitive": "check.path_exists",
+        "args": {
+          "path": "$WIN_HOME/Epic Games",
+          "timeout_s": 60
+        }
+      }
     }
   ]
 }

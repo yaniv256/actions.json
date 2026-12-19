@@ -2,18 +2,20 @@
 """Desktop runtime prototype for actions.json: run a declared action whose targets are the OS accessibility layer
 (Windows UIA through cua-driver), not the DOM.
 
-usage: run.py <map.json> <action name> [--input '<json>'] [--dry]
+usage: run.py <map.json> <action name> [--dry]
+Requires Python 3.9+, WSL, and cua-driver's session daemon running on the Windows side.
 
 A desktop map is an ordinary actions.json map with  "surface": {"kind": "desktop", "app": "<exe>", "window_title": "..."}.
 Workflow steps use these primitives (everything a step learns is in steps.<id>.output, as in the DOM runtime):
   desktop.window     {app?, title_contains?}            -> {pid, window_id, title}
-  desktop.snapshot   {}                                 -> {snapshot_id, elements:[{row, role, name}], capture_id}
+  desktop.snapshot   {}                                 -> {snapshot_id, capture_id, element_count}
   desktop.click      {target:{role, name}, route?}      -> {element, route, verdict}
                      route "invoke" (UIA, background, default) | "foreground" (pixel SendInput at the element centre)
   check.path_exists  {path, timeout_s?}                 -> {exists, waited_s}   (a postcondition OUTSIDE the GUI; $WIN_HOME expands)
+  check.document_url {contains, timeout_s?}             -> {matches, url}   (the app's web document address, WebView apps)
   wait               {seconds}
 Every step is appended to an attempt log (~/.local/state/actions-json/desktop/<app>-<date>.log, or $AJ_DESKTOP_LOG):
-a click whose effect is not proven by a check is a question, not a success (docs/desktop-surface.md, field notes).
+a click whose effect is not proven by a check is a question, not a success (docs/desktop-surface.md).
 Runs from WSL against the Windows desktop through cua-driver (https://github.com/trycua/cua) and its session daemon.
 Only {role, name} targets and documented primitives: no scripts in the map.
 """
@@ -30,7 +32,7 @@ def _win_home():
 
 
 WIN_HOME = _win_home()
-os.environ.setdefault('WIN_HOME', WIN_HOME)
+if WIN_HOME: os.environ.setdefault('WIN_HOME', WIN_HOME)
 EXE = os.environ.get('CUA_DRIVER_EXE', f'{WIN_HOME}/AppData/Local/Programs/Cua/cua-driver/bin/cua-driver.exe')
 WINCWD = os.environ.get('CUA_WINCWD', WIN_HOME)   # .exe calls need a Windows cwd the default user can enter
 
@@ -86,29 +88,46 @@ class Run:
         if not self.win: self.p_window({})
         target = {'role': tg.get('role', '').lower(), 'name': tg['name']}
         opts = {} if route == 'invoke' else {'delivery_mode': 'foreground'}
+        win = {'pid': self.win['pid'], 'windowId': self.win['window_id']}   # the window desktop.window picked, not the app's frontmost
         script = ("const app = await cua.getApp(%s); const r = await app.click(%s, %s); return r;"
-                  % (json.dumps(self.surface.get('app', '').removesuffix('.exe')), json.dumps(target), json.dumps(opts)))
+                  % (json.dumps(win), json.dumps(target), json.dumps(opts)))
         v = driver('run_script', {'script': script, 'timeout_ms': 30000})
         return {'target': target, 'route': route, 'result': json.dumps(v)[:300]}
 
     def p_path(self, a):
         t0 = time.time(); lim = a.get('timeout_s', 0)
         while True:
-            ok = os.path.exists(os.path.expandvars(a['path']))
+            ok = os.path.exists(a['path'].replace('$WIN_HOME', WIN_HOME))   # only $WIN_HOME expands, never other variables
             if ok or time.time() - t0 >= lim: return {'exists': ok, 'waited_s': round(time.time() - t0, 1)}
             time.sleep(2)
+
+    def p_document(self, a):
+        # Read the app's web document address from the accessibility tree (WebView2/Tauri/Electron apps expose it as the
+        # Document's value): a check of what page the app is on that does not depend on reading pixels.
+        t0 = time.time(); lim = a.get('timeout_s', 5)
+        while True:
+            if not self.win: self.p_window({})
+            d = driver('get_window_state', {'pid': self.win['pid'], 'window_id': self.win['window_id']})
+            m = re.search(r'Document "[^"]*" \[value="([^"]*)"', d.get('tree_markdown', ''))
+            url = m.group(1) if m else ''
+            ok = a['contains'] in url
+            if ok or time.time() - t0 >= lim: return {'matches': ok, 'url': url}
+            time.sleep(0.5)
 
     def p_wait(self, a):
         time.sleep(float(a['seconds'])); return {'slept': a['seconds']}
 
     PRIMS = {'desktop.window': p_window, 'desktop.snapshot': p_snapshot, 'desktop.click': p_click,
-             'check.path_exists': p_path, 'wait': p_wait}
+             'check.path_exists': p_path, 'check.document_url': p_document, 'wait': p_wait}
 
 
 def main():
     av = sys.argv[1:]
     if len(av) < 2: print(__doc__); sys.exit(2)
-    m = json.load(open(av[0])); name = av[1]; dry = '--dry' in av
+    dry = '--dry' in av; av = [x for x in av if x != '--dry']
+    if not dry and not (WIN_HOME and os.path.exists(EXE)):
+        sys.exit(f'cua-driver not found ({EXE!r}); run from WSL with cua-driver installed, or set WIN_HOME / CUA_DRIVER_EXE')
+    m = json.load(open(av[0])); name = av[1]
     if m.get('surface', {}).get('kind') != 'desktop': sys.exit('not a desktop map (surface.kind != "desktop")')
     tool = next((t for t in m.get('tools', []) if t['name'] == name), None)
     if not tool: sys.exit(f'no action {name}; have: {[t["name"] for t in m.get("tools", [])]}')
@@ -126,9 +145,17 @@ def main():
         except Exception as ex:
             R.note(action=name, step=st['id'], primitive=p, ok=False, error=str(ex)); print(st['id'], 'FAILED', ex); sys.exit(1)
     chk = tool.get('postcondition')
-    if chk and not dry:
-        o = Run.PRIMS[chk['primitive']](R, chk.get('args', {})); R.note(action=name, step='postcondition', output=o)
-        print('postcondition', json.dumps(o)); sys.exit(0 if all(v for k, v in o.items() if isinstance(v, bool)) else 3)
+    if dry: return
+    if not chk:
+        # An action with no postcondition only proves the click was sent, not that it worked: exit 4, not success.
+        R.note(action=name, step='postcondition', ok=None, note='none declared'); print('no postcondition: effect unverified'); sys.exit(4)
+    if chk['primitive'] not in Run.PRIMS: sys.exit(f"unknown postcondition primitive {chk['primitive']}")
+    try:
+        o = Run.PRIMS[chk['primitive']](R, chk.get('args', {}))
+    except Exception as ex:
+        R.note(action=name, step='postcondition', ok=False, error=str(ex)); print('postcondition FAILED', ex); sys.exit(3)
+    ok = all(v for k, v in o.items() if isinstance(v, bool)); R.note(action=name, step='postcondition', ok=ok, output=o)
+    print('postcondition', json.dumps(o)); sys.exit(0 if ok else 3)
 
 
 if __name__ == '__main__':
