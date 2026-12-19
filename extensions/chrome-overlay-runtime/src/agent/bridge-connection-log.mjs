@@ -12,12 +12,13 @@ export const bridgeConnectionEntries = (
     .slice(-boundedLimit)
     .reverse()
     .map((event) => {
+      const name = safeText(event?.name);
       const error = safeText(event?.output?.error_message);
-      const attempt = event.name === "background.bridge.pairing";
+      const attempt = name === "background.bridge.pairing" || name.endsWith(".start");
       return {
         timestamp: safeText(event.timestamp),
         status: attempt ? "attempt" : event.ok === true ? "connected" : "failed",
-        stage: event.name.slice(BRIDGE_EVENT_PREFIX.length).replaceAll(".", " · "),
+        stage: name.slice(BRIDGE_EVENT_PREFIX.length).replaceAll(".", " · "),
         summary: safeText(event.summary) || (error ? "Connection failed." : "Connection event."),
         detail: error,
         bridgeUrl: safeText(event?.input?.bridge_url),

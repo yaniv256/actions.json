@@ -37,7 +37,7 @@ test("connectBackgroundBridge reuses an open socket internally before closing it
   // The idempotency guard lives INSIDE connectBackgroundBridge (not only at the
   // bridge-connect call site) so no current or future caller can re-introduce the
   // per-tab socket churn. The attach attempt must precede closeBridgeSocket().
-  const body = bodyOf("const connectBackgroundBridge = async (state, options = {}) =>", 1400);
+  const body = bodyOf("const openBackgroundBridge = async (state, options = {}) =>", 1400);
   const attachIdx = body.indexOf("await attachRuntimeToOpenBridge(");
   const closeIdx = body.indexOf("closeBridgeSocket()");
   assert.ok(attachIdx >= 0, "connectBackgroundBridge must AWAIT attachRuntimeToOpenBridge — it is async, and an un-awaited Promise is always truthy");
@@ -49,7 +49,7 @@ test("connectBackgroundBridge reuses an open socket internally before closing it
 });
 
 test("connectBackgroundBridge does NOT reuse on a genuine reconnect attempt", () => {
-  const body = bodyOf("const connectBackgroundBridge = async (state, options = {}) =>", 1400);
+  const body = bodyOf("const openBackgroundBridge = async (state, options = {}) =>", 1400);
   assert.ok(
     /!options\.reconnectAttempt/.test(body),
     "reuse must be gated on !options.reconnectAttempt so real socket loss still rebuilds",

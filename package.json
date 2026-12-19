@@ -15,6 +15,8 @@
   "scripts": {
     "audit:public-boundary": "node scripts/audit-public-boundary.mjs",
     "test:bridge-pairing-options-live": "xvfb-run -a node extensions/chrome-overlay-runtime/tests/live/bridge-pairing-options-smoke.mjs",
+    "test:http-tab-bridge-live": "npm run build:a11y-bundle && node extensions/chrome-overlay-runtime/esbuild.protoface-broker.mjs && xvfb-run -a node extensions/chrome-overlay-runtime/tests/live/http-tab-bridge-registration-smoke.mjs",
+    "test:shared-bridge-socket-live": "npm run build:a11y-bundle && node extensions/chrome-overlay-runtime/esbuild.protoface.mjs && node extensions/chrome-overlay-runtime/esbuild.protoface-broker.mjs && xvfb-run -a node extensions/chrome-overlay-runtime/tests/live/shared-bridge-socket-smoke.mjs",
     "build:storage-bookmarklet": "node runtime/actions-json-runtime/bookmarklet/build-bookmarklet-url.mjs",
     "test:pipeline": "node --test tools/actions-json-pipeline/tests/*.test.mjs",
     "test:release-scripts": "node --test scripts/tests/*.test.mjs",
@@ -48,7 +50,8 @@
     "test:gated-repeat-article": "xvfb-run -a node extensions/chrome-overlay-runtime/tests/live/gated-repeat-article-stress.mjs",
     "test:gated-edit-loop": "xvfb-run -a node extensions/chrome-overlay-runtime/tests/live/gated-edit-loop-smoke.mjs",
     "test:hosted-agent-eval": "node --test extensions/chrome-overlay-runtime/tests/fixtures-docs-edit-tasks.test.mjs extensions/chrome-overlay-runtime/tests/eval-scorer.test.mjs extensions/chrome-overlay-runtime/tests/eval-run-orchestrator.test.mjs extensions/chrome-overlay-runtime/tests/eval-cookies.test.mjs",
-    "test:hosted-agent-eval-live": "xvfb-run -a node extensions/chrome-overlay-runtime/tests/live/eval/hosted-agent-eval-live.mjs"
+    "test:hosted-agent-eval-live": "xvfb-run -a node extensions/chrome-overlay-runtime/tests/live/eval/hosted-agent-eval-live.mjs",
+    "test:self-claim-live": "xvfb-run -a node extensions/chrome-overlay-runtime/tests/live/self-claim-live-smoke.mjs"
   },
   "devDependencies": {
     "@messageformat/core": "^3.4.0",

@@ -82,6 +82,21 @@ If Chrome shows an extension error, open the error details before continuing.
 Record the extension version only when reporting a problem; a successful setup
 does not require a separate version check.
 
+### Updating The Extension
+
+Update in place; do not remove the extension first. Removing an extension makes
+Chrome delete its local storage, including the saved bridge secret, so every
+remove-and-reload upgrade has to be paired again.
+
+1. Keep one stable folder for the unpacked extension, for example
+   `actions-json-extension/`, and load it once.
+2. To upgrade, unzip the new release over that same folder, replacing its files.
+3. On `chrome://extensions`, press **Reload** on the actions.json card.
+
+The extension keeps its bridge secret and settings. If Settings ever says it
+cannot connect, it also says whether a secret is saved and why, and
+**Reconnect with saved secret** retries without asking for the secret again.
+
 ### Optional: Verify The Download
 
 Checksum verification can detect an incomplete or corrupted download. It is

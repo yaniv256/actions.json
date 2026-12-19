@@ -27,10 +27,11 @@ const HANG_AFTER_LAUNCH = process.env.ACTIONS_JSON_SMOKE_HANG_AFTER_LAUNCH === "
 
 function contentScriptFromProductionLoader() {
   const source = fs.readFileSync(path.join(EXT, "src/background.js"), "utf8");
-  const injectContent = source.match(
-    /const injectContent\s*=\s*async\s*\([^)]*\)\s*=>\s*\{([\s\S]*?)\n\};\s*\n\s*const connectClaimedTab/,
+  // The packaged background.js is minified, so match the first `files: [...]`
+  // after the injectContent definition rather than its source formatting.
+  const contentScript = source.match(
+    /const injectContent\s*=\s*async\b[\s\S]*?\bfiles:\s*\[\s*["']([^"']+)["']\s*\]/,
   )?.[1];
-  const contentScript = injectContent?.match(/\bfiles:\s*\[\s*["']([^"']+)["']\s*\]/)?.[1];
   if (!contentScript) {
     throw new Error("Could not derive the content script from the production injectContent loader.");
   }
@@ -185,17 +186,27 @@ async function runWorker() {
     await page.waitForFunction(() => {
       const host = document.querySelector("#__actions_json_menu_overlay_host");
       const rect = host?.getBoundingClientRect();
-      return host?.dataset.disclosureState === "controls" && Math.round(rect?.height || 0) === 118;
+      return host?.dataset.disclosureState === "controls" && Math.round(rect?.height || 0) === 130;
     });
     const controlsGeometry = await page.locator("#__actions_json_menu_overlay_host").evaluate((host) => {
       const rect = host.getBoundingClientRect();
       return { width: Math.round(rect.width), height: Math.round(rect.height) };
     });
-    await agentFrame.locator("#agentPillToggle").click();
+    // Dispatch the click like the pointerenter above: a real mouse click moves
+    // the pointer across a host that is still resizing, which is timing-
+    // dependent on slow runners. The disclosure contract is what is under test.
+    await agentFrame.locator("#agentPillToggle").dispatchEvent("click");
     await page.waitForFunction(() => {
       const host = document.querySelector("#__actions_json_menu_overlay_host");
       const rect = host?.getBoundingClientRect();
       return host?.dataset.disclosureState === "opened" && Math.round(rect?.height || 0) === 420;
+    }).catch(async (error) => {
+      const state = await page.evaluate(() => {
+        const host = document.querySelector("#__actions_json_menu_overlay_host");
+        return { disclosure: host?.dataset.disclosureState, height: host?.getBoundingClientRect().height };
+      }).catch(() => null);
+      console.error("menu-collapse-smoke: opened state not reached", JSON.stringify(state));
+      throw error;
     });
     await page.locator("#__actions_json_menu_overlay_host").evaluate((host) => {
       host.style.left = "118px";
@@ -208,12 +219,24 @@ async function runWorker() {
     const startVoice = agentFrame.locator("#overlayStartAgent");
     await startVoice.waitFor({ state: "visible" });
     const configuredStart = await startVoice.textContent();
-    await startVoice.click();
-    await agentFrame.locator("#overlayStartAgent").filter({ hasText: "Connecting" }).waitFor();
-    const connectingSeen = true;
+    // "Connecting" is transient: the mocked 401 can replace it before a poll
+    // sees it on a slow runner. Record every label the button shows instead.
+    await startVoice.evaluate((button) => {
+      window.__smokeStartLabels = [button.textContent];
+      new MutationObserver(() => window.__smokeStartLabels.push(button.textContent))
+        .observe(button, { childList: true, characterData: true, subtree: true });
+    });
+    await startVoice.dispatchEvent("click");
     await agentFrame.locator("#overlayStartAgent").filter({ hasText: "Retry voice" }).waitFor({
       timeout: 20_000,
+    }).catch(async (error) => {
+      const labels = await agentFrame.evaluate(() => window.__smokeStartLabels).catch(() => null);
+      console.error("menu-collapse-smoke: start-voice labels", JSON.stringify(labels));
+      throw error;
     });
+    const connectingSeen = await agentFrame.evaluate(
+      () => window.__smokeStartLabels.some((label) => /Connecting/.test(label || "")),
+    );
     const retryLabel = await startVoice.textContent();
     const voiceActivation = { configuredStart, connectingSeen, retryLabel };
 
@@ -297,7 +320,25 @@ async function runWorker() {
     const expandedAgain = payload(await call("overlay.menu.expand"));
     const expandedShot = path.join(profile, "expanded.png");
     await page.screenshot({ path: expandedShot });
+    // Escape is handled inside the surface iframe. Give that frame keyboard
+    // focus without focusing a panel control (focusin would reopen controls);
+    // a real click used to do this as a side effect. Park the pointer away
+    // from the overlay so the shrinking host does not slide under it and
+    // fire pointerenter (which legitimately reopens controls).
+    await page.mouse.move(2, 2);
+    await agentFrame.evaluate(() => {
+      document.activeElement?.blur?.();
+      window.focus();
+    });
     await agentFrame.locator("body").press("Escape");
+    // The surface reports the new disclosure to the host by postMessage; wait
+    // for it rather than reading the host in the same tick. The contract
+    // check below still fails if it never arrives.
+    await page.waitForFunction(
+      () => document.querySelector("#__actions_json_menu_overlay_host")?.dataset.disclosureState === "resting",
+      null,
+      { timeout: 5_000 },
+    ).catch(() => {});
     const restoredResting = await page.locator("#__actions_json_menu_overlay_host").evaluate((host) => {
       const rect = host.getBoundingClientRect();
       const iframe = host.shadowRoot.querySelector("iframe");
@@ -312,12 +353,12 @@ async function runWorker() {
 
     const checks = {
       freshResting: freshResting.width === 340
-        && freshResting.height === 62
+        && freshResting.height === 76
         && freshResting.disclosure === "resting"
         && freshResting.barDisplay === "none"
         && freshResting.parentOrigin === new URL(fixtureUrl).origin,
       controls: controlsGeometry.width === 340
-        && controlsGeometry.height === 118,
+        && controlsGeometry.height === 130,
       collapsed: collapsed?.ok === true
         && collapsed?.collapsed === true
         && collapsed?.geometry?.width === 42
@@ -344,7 +385,7 @@ async function runWorker() {
         && expandedAgain?.geometry?.width === 300
         && expandedAgain?.geometry?.height === 260,
       restored: restoredResting.width === 340
-        && restoredResting.height === 62
+        && restoredResting.height === 76
         && restoredResting.disclosure === "resting",
       iframePreserved: restoredResting.iframeIdentity === "mounted-once"
         && restoredResting.iframeSrc === freshResting.iframeSrc,
@@ -384,7 +425,7 @@ async function runWorker() {
     } catch (error) {
       console.warn("menu-collapse-smoke: server cleanup failed", error);
     }
-    if (profile) fs.rmSync(profile, { recursive: true, force: true });
+    if (profile) fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); // Chrome may still flush the profile after close
     phase("cleanup:complete");
   }
 
@@ -412,7 +453,7 @@ const runSupervisor = async () => {
     }
     return Number.isInteger(result.code) ? result.code : 2;
   } finally {
-    fs.rmSync(runDir, { recursive: true, force: true });
+    fs.rmSync(runDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 };
 

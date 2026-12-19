@@ -1075,8 +1075,24 @@ fn find_local_config_file_with_home(start: &Path, home: Option<&Path>) -> Option
 }
 
 fn find_local_config_file(start: &Path) -> Option<PathBuf> {
-    let home = std::env::var("HOME").ok().map(PathBuf::from);
+    let home = user_home();
     find_local_config_file_with_home(start, home.as_deref())
+}
+
+/// The user's home directory. Windows does not set `HOME`; without the
+/// `USERPROFILE` fallback the bridge found no config there and generated a
+/// fresh handshake secret on every load, so pairing never stayed stable.
+pub(crate) fn user_home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .or_else(|| {
+            if cfg!(windows) {
+                std::env::var_os("USERPROFILE").filter(|home| !home.is_empty())
+            } else {
+                None
+            }
+        })
+        .map(PathBuf::from)
 }
 
 /// The extension id Chrome assigns a PACKED install of this extension. An
@@ -1209,8 +1225,7 @@ impl ExtensionAuthConfig {
                     .then_some(explicit)
                     .or_else(|| legacy.exists().then_some(legacy))
                     .or_else(|| {
-                        std::env::var_os("HOME")
-                            .map(PathBuf::from)
+                        user_home()
                             .map(|home| home.join(".actions-json/config.json"))
                             .filter(|path| path.exists())
                     })
@@ -1284,11 +1299,7 @@ impl ExtensionAuthConfig {
                 let secret = generate_handshake_secret();
                 let target = config_path
                     .clone()
-                    .or_else(|| {
-                        std::env::var_os("HOME")
-                            .map(PathBuf::from)
-                            .map(|home| home.join(".actions-json/config.json"))
-                    })
+                    .or_else(|| user_home().map(|home| home.join(".actions-json/config.json")))
                     .or_else(|| start.map(|start| start.join("config.json")));
                 if let Some(target) = target {
                     persist_handshake_secret(&target, &secret);
@@ -2471,9 +2482,12 @@ mod tests {
     #[tokio::test]
     async fn spill_write_failure_returns_bounded_error_without_inline_payload() {
         let state = payload_spill_test_state(5000);
+        // A directory under a regular file cannot be created on any platform;
+        // "/proc/..." is creatable on Windows (it resolves to C:\\proc).
+        let blocker = tempfile::NamedTempFile::new().unwrap();
         {
             let mut config = state.payload.lock().await;
-            config.payload_dir = PathBuf::from("/proc/definitely-not-writable/payloads");
+            config.payload_dir = blocker.path().join("payloads");
             config.inline_limit_bytes = 1;
         }
 
@@ -3780,6 +3794,51 @@ mod tests {
                     .unwrap_or(false)
             }),
             "sweep eviction is logged with reason liveness_sweep"
+        );
+    }
+
+    #[tokio::test]
+    async fn sweep_marks_the_persisted_target_offline() {
+        // A swept tab must not still be offered as a live target by
+        // explicit_target_required.
+        let root = tempdir().unwrap();
+        let mut state = state_from_catalog(
+            ActionCatalog {
+                base_manifest: json!({ "protocol": "actions.json", "tools": [] }),
+                map_paths: Vec::new(),
+                manifest: json!({ "protocol": "actions.json", "tools": [] }),
+                site_manifest: json!({ "protocol": "actions.json", "tools": [] }),
+                site_action_names: HashSet::new(),
+            },
+            vec![RuntimeSeed {
+                runtime_id: "rt-dead".to_string(),
+                url: Some("https://dead.example.com/".to_string()),
+            }],
+            Some(root.path().to_path_buf()),
+        );
+        let authority =
+            Arc::new(runtime::RuntimeAuthority::open(root.path().join("state.sqlite3")).unwrap());
+        authority
+            .observe_target(&runtime::LiveTargetObservation {
+                client_instance_id: "browser".into(),
+                session_generation: "session".into(),
+                tab_key: "chrome-tab:1".into(),
+                runtime_id: "rt-dead".into(),
+                url: Some("https://dead.example.com/".into()),
+                title: None,
+                catalog: json!({"operations":[]}),
+            })
+            .unwrap();
+        state.runtime_authority = Some(authority.clone());
+        assert_eq!(authority.list_targets().unwrap().len(), 1, "live first");
+
+        age_runtime_last_seen(&state, "rt-dead", RUNTIME_LIVENESS_TTL_MS + 1_000).await;
+        assert_eq!(sweep_stale_runtimes(&state).await, 1);
+
+        assert_eq!(authority.list_targets().unwrap().len(), 0);
+        assert_eq!(
+            explicit_target_required_result(&authority)["error"]["evidence"]["live_targets"],
+            json!([])
         );
     }
 
@@ -5862,10 +5921,12 @@ async fn run_resident(
     state.extension_auth = Arc::new(ExtensionAuthConfig::load(Some(&state_dir)));
     state.payload.lock().await.payload_dir = state_dir.join("spills");
     let state_database = state_dir.join("state.sqlite3");
-    state.runtime_authority = Some(Arc::new(
-        runtime::RuntimeAuthority::open(&state_database)
-            .map_err(|error| anyhow!(error.to_string()))?,
-    ));
+    let authority = runtime::RuntimeAuthority::open(&state_database)
+        .map_err(|error| anyhow!(error.to_string()))?;
+    authority
+        .mark_all_offline()
+        .map_err(|error| anyhow!(error.to_string()))?;
+    state.runtime_authority = Some(Arc::new(authority));
     state.operation_journal = Some(Arc::new(state::DurableOperationJournal::open(
         &state_database,
     )?));
@@ -6045,11 +6106,7 @@ fn canonical_state_dir() -> Result<PathBuf> {
                     .map(PathBuf::from)
                     .map(|path| path.join("actions-json"))
             })
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .map(PathBuf::from)
-                    .map(|path| path.join(".local/state/actions-json"))
-            })
+            .or_else(|| user_home().map(|path| path.join(".local/state/actions-json")))
             .context("HOME or XDG_STATE_HOME is required for resident state")
     }
 }
@@ -6145,9 +6202,8 @@ fn default_operation_journal() -> Result<Option<Arc<state::DurableOperationJourn
         } else if let Some(root) = std::env::var_os("XDG_STATE_HOME") {
             PathBuf::from(root).join("actions-json/resident.sqlite3")
         } else {
-            let home =
-                std::env::var_os("HOME").context("HOME is required for protected durable state")?;
-            PathBuf::from(home).join(".local/state/actions-json/resident.sqlite3")
+            let home = user_home().context("HOME is required for protected durable state")?;
+            home.join(".local/state/actions-json/resident.sqlite3")
         };
         Ok(Some(Arc::new(state::DurableOperationJournal::open(path)?)))
     }
@@ -6786,14 +6842,14 @@ fn payload_spill_envelope(
     })
 }
 
-fn direct_mcp_tool_requires_policy_exception_report(name: &str) -> bool {
+pub(crate) fn direct_mcp_tool_requires_policy_exception_report(name: &str) -> bool {
     extension_executor_supports_primitive(name)
         && name != "actions.site"
         && !name.starts_with("runtime.agent.")
         && !name.starts_with("runtime.session.")
 }
 
-fn schema_with_policy_exception_report(schema: Value) -> Value {
+pub(crate) fn schema_with_policy_exception_report(schema: Value) -> Value {
     let mut schema = schema;
     let Some(object) = schema.as_object_mut() else {
         return json!({
@@ -10590,11 +10646,13 @@ async fn site_storage_workflow_maps_for_action(
         if !declares_workflow_action {
             continue;
         }
+        // Protocol paths use '/' on every platform; scope precedence below and
+        // every consumer of map_path compare against "scopes/<scope>/...".
         let relative_path = map_path
             .strip_prefix(storage_root)
             .unwrap_or(&map_path)
             .to_string_lossy()
-            .to_string();
+            .replace('\\', "/");
         matches.push((relative_path, map));
     }
     // Scope precedence: when the same workflow action is declared in multiple
@@ -10714,11 +10772,13 @@ async fn site_storage_state_projections_for_target(
         if !storage_map_matches_target(&map_path, &map, target_url_contains) {
             continue;
         }
+        // Protocol paths use '/' on every platform; scope precedence below and
+        // every consumer of map_path compare against "scopes/<scope>/...".
         let relative_path = map_path
             .strip_prefix(storage_root)
             .unwrap_or(&map_path)
             .to_string_lossy()
-            .to_string();
+            .replace('\\', "/");
         let declared = map
             .get("state_projections")
             .and_then(Value::as_array)
@@ -10827,8 +10887,12 @@ fn declared_storage_relative_path(
     if !parent.starts_with(&root) {
         return None;
     }
+    // Strip the canonical root from the canonical parent: the raw candidate may
+    // spell the same directory differently (macOS /var vs /private/var, Windows
+    // 8.3 short names or the \\?\ prefix), and would then never match.
     Some(
-        candidate
+        parent
+            .join(candidate.file_name()?)
             .strip_prefix(&root)
             .ok()?
             .to_string_lossy()
@@ -12484,6 +12548,34 @@ fn runtime_summary(client: &RuntimeClient) -> Value {
 /// branch that spawns credential hydration. The refusal is a plain HTTP 403
 /// whose body is the specific reason, and it is logged server-side with the same
 /// string, so an operator sees the same discriminating word on both sides.
+fn extension_auth_accepted_line(what: &str, origin: Option<&str>) -> String {
+    match origin {
+        Some(origin) => format!("actions-json bridge accepted an {what} (origin={origin})"),
+        None => format!("actions-json bridge accepted an {what}"),
+    }
+}
+
+/// One line per registration: runtime id, tab key and page host only (never the
+/// full URL, whose query can carry tokens).
+fn runtime_registered_line(
+    runtime_id: &str,
+    runtime_key: Option<&str>,
+    url: Option<&str>,
+) -> String {
+    let host = url
+        .and_then(|value| reqwest::Url::parse(value).ok())
+        .map(|parsed| match (parsed.host_str(), parsed.port()) {
+            (Some(host), Some(port)) => format!("{}://{host}:{port}", parsed.scheme()),
+            (Some(host), None) => format!("{}://{host}", parsed.scheme()),
+            (None, _) => parsed.scheme().to_string(),
+        })
+        .unwrap_or_else(|| "<unknown>".to_string());
+    format!(
+        "actions-json bridge registered runtime {runtime_id} (key={}, page={host})",
+        runtime_key.unwrap_or("<none>")
+    )
+}
+
 async fn extension_ws(
     headers: header::HeaderMap,
     Query(params): Query<HashMap<String, String>>,
@@ -12503,6 +12595,12 @@ async fn extension_ws(
         );
         return (StatusCode::FORBIDDEN, reason).into_response();
     }
+    // Log acceptances too: with only refusals logged, a quiet log could
+    // not tell "paired and connected" from "nothing tried". Never logs the secret.
+    eprintln!(
+        "{}",
+        extension_auth_accepted_line("/extension upgrade", origin)
+    );
 
     ws.on_upgrade(move |socket| handle_extension_socket(socket, state))
         .into_response()
@@ -12515,11 +12613,17 @@ async fn extension_auth_check(
     let presented_secret = params.get("secret").map(String::as_str);
 
     match state.extension_auth.authorize_preflight(presented_secret) {
-        Ok(()) => Json(json!({
-            "ok": true,
-            "authorized": true,
-        }))
-        .into_response(),
+        Ok(()) => {
+            eprintln!(
+                "{}",
+                extension_auth_accepted_line("/extension/auth-check request", None)
+            );
+            Json(json!({
+                "ok": true,
+                "authorized": true,
+            }))
+            .into_response()
+        }
         Err(rejection) => {
             let reason = rejection.reason();
             eprintln!("actions-json bridge refused an /extension/auth-check request: {reason}");
@@ -12679,6 +12783,10 @@ async fn handle_extension_socket(socket: WebSocket, state: AppState) {
                     .lock()
                     .await
                     .insert(runtime_id.clone());
+                eprintln!(
+                    "{}",
+                    runtime_registered_line(&runtime_id, runtime_key.as_deref(), url.as_deref())
+                );
                 let timestamp = now_ms();
                 let connect_tab_url = {
                     let mut runtimes = state.runtimes.lock().await;
@@ -12689,11 +12797,24 @@ async fn handle_extension_socket(socket: WebSocket, state: AppState) {
                                 id.as_str() != runtime_id
                                     && client.runtime_key.as_deref() == Some(key)
                             })
-                            .map(|(id, client)| (id.clone(), client.tx.clone()))
+                            .map(|(id, client)| {
+                                (id.clone(), client.connection_id.clone(), client.tx.clone())
+                            })
                             .collect::<Vec<_>>();
-                        for (id, old_tx) in superseded {
+                        for (id, old_connection_id, old_tx) in superseded {
                             runtimes.remove(&id);
-                            let _ = old_tx.send(Message::Close(None));
+                            // One extension socket carries EVERY claimed tab, so a
+                            // tab that loaded a new document arrives on the same
+                            // socket as its old runtime. Closing that socket would
+                            // drop all the other tabs. Close only a
+                            // different connection that now carries nothing.
+                            let still_used = old_connection_id == connection_id
+                                || runtimes
+                                    .values()
+                                    .any(|client| client.connection_id == old_connection_id);
+                            if !still_used {
+                                let _ = old_tx.send(Message::Close(None));
+                            }
                         }
                     }
                     let tab_url = url.clone();
@@ -13218,6 +13339,15 @@ async fn sweep_stale_runtimes(state: &AppState) -> usize {
     if removed_active {
         *state.active_runtime_id.lock().await = next_active;
     }
+    // Keep the persisted target list honest: without this a swept tab stays
+    // live=1 forever and explicit_target_required offers it as a live target.
+    if let Some(authority) = &state.runtime_authority {
+        for runtime_id in &stale_ids {
+            if let Err(error) = authority.mark_runtime_offline(runtime_id) {
+                eprintln!("actions-json resident target sweep persistence failed: {error}");
+            }
+        }
+    }
     append_lifecycle_log(
         state.storage_root.as_deref(),
         json!({
@@ -13380,5 +13510,40 @@ mod explicit_target_required_result_tests {
             .as_str()
             .unwrap()
             .contains("no live tab is connected"));
+    }
+}
+
+#[cfg(test)]
+mod bridge_acceptance_log_tests {
+    use super::*;
+
+    #[test]
+    fn acceptance_line_names_the_origin_and_never_a_secret() {
+        assert_eq!(
+            extension_auth_accepted_line(
+                "/extension upgrade",
+                Some("chrome-extension://hpfhjegmjhbagbabohjemenfnnjdmhdl")
+            ),
+            "actions-json bridge accepted an /extension upgrade (origin=chrome-extension://hpfhjegmjhbagbabohjemenfnnjdmhdl)"
+        );
+        assert_eq!(
+            extension_auth_accepted_line("/extension/auth-check request", None),
+            "actions-json bridge accepted an /extension/auth-check request"
+        );
+    }
+
+    #[test]
+    fn registration_line_logs_the_page_host_not_its_query() {
+        let line = runtime_registered_line(
+            "actions-json-runtime-abc",
+            Some("chrome-tab:42"),
+            Some("http://127.0.0.1:9130/chat?token=s3cr3t#x"),
+        );
+        assert_eq!(
+            line,
+            "actions-json bridge registered runtime actions-json-runtime-abc (key=chrome-tab:42, page=http://127.0.0.1:9130)"
+        );
+        assert!(!line.contains("s3cr3t"));
+        assert!(runtime_registered_line("r", None, None).ends_with("(key=<none>, page=<unknown>)"));
     }
 }

@@ -18,6 +18,7 @@ fn run(arguments: &[&str], stdin: &str) -> (i32, String, String) {
         .env("ACTIONS_JSON_STATE_DIR", state.path())
         .env("ACTIONS_JSON_RESIDENT_SUPERVISOR", "direct")
         .env("HOME", state.path())
+        .env("USERPROFILE", state.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -50,6 +51,7 @@ fn run_in(
         .env("ACTIONS_JSON_BIND", "127.0.0.1:0")
         .env("ACTIONS_JSON_RESIDENT_SUPERVISOR", "direct")
         .env("HOME", state.path())
+        .env("USERPROFILE", state.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -82,6 +84,7 @@ fn run_in_managed(
         .env("ACTIONS_JSON_BIND", "127.0.0.1:0")
         .env_remove("ACTIONS_JSON_RESIDENT_SUPERVISOR")
         .env("HOME", state.path())
+        .env("USERPROFILE", state.path())
         .output()
         .unwrap();
     (
@@ -100,6 +103,13 @@ fn run_with_install_config(
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", config_home)
+        // Windows resolves the home directory from USERPROFILE, and Winsock
+        // cannot initialise without SystemRoot; keep both in the cleared env.
+        .env("USERPROFILE", config_home)
+        .env(
+            "SystemRoot",
+            std::env::var_os("SystemRoot").unwrap_or_default(),
+        )
         .env("ACTIONS_JSON_RESIDENT_SUPERVISOR", "direct")
         .output()
         .unwrap();
@@ -359,10 +369,24 @@ fn default_linux_supervisor_survives_across_cli_invocations() {
     if !runtime_dir.join("bus").exists() {
         return;
     }
+    // This test starts a REAL systemd user service. Run it only when explicitly asked,
+    // so `cargo test` never leaves live services behind.
+    if std::env::var_os("ACTIONS_JSON_TEST_REAL_SUPERVISOR").is_none() {
+        eprintln!("skipping: set ACTIONS_JSON_TEST_REAL_SUPERVISOR=1 to exercise the real systemd supervisor");
+        return;
+    }
 
     let state = TempDir::new().unwrap();
     let manifest = state.path().join("actions.json");
     std::fs::write(&manifest, r#"{"protocol":"actions.json","tools":[]}"#).unwrap();
+    // Shut the service down even if an assertion below panics.
+    struct ShutdownOnDrop<'a>(&'a TempDir, std::path::PathBuf);
+    impl Drop for ShutdownOnDrop<'_> {
+        fn drop(&mut self) {
+            let _ = run_in_managed(self.0, &self.1, &["shutdown"]);
+        }
+    }
+    let _guard = ShutdownOnDrop(&state, manifest.clone());
     let (code, stdout, stderr) = run_in_managed(
         &state,
         &manifest,

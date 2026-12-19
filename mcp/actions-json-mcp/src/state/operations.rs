@@ -168,7 +168,7 @@ impl DurableOperationJournal {
                 serde_json::json!({
                     "ok": result.get("ok").and_then(Value::as_bool),
                     "type": result.get("type").and_then(Value::as_str),
-                    "error_code": result.pointer("/error/code").and_then(Value::as_str),
+                    "error_code": crate::operation::error_code_in(result),
                 })
             }),
             spill: operation.spill,

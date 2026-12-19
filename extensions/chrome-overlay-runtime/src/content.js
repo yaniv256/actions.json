@@ -5,11 +5,11 @@
   window.__actionsJsonOverlayRuntimeLoaded = true;
 
   const RUNTIME_ID = `actions-json-runtime-${Math.random().toString(36).slice(2)}`;
-  let socket = null;
-  let backgroundBridge = false;
-  let reconnectTimer = null;
-  let reconnectAttempts = 0;
-  let shouldReconnect = false;
+  // The bridge socket is owned by the extension background for EVERY page:
+  // the bridge authorizes /extension upgrades by the
+  // chrome-extension:// Origin, so a socket opened here carries the PAGE origin
+  // and is refused (origin_rejected) before any secret is checked. Reconnect is
+  // the background's job too; this script never dials the bridge itself.
   let manifest = null;
   let runtimeKey = null;
   let authorizationId = null;
@@ -53,13 +53,7 @@
   const EXTENSION_RELAY_SOURCE = "ajex";
 
   const protocolSend = (item) => {
-    if (backgroundBridge) {
-      chrome.runtime.sendMessage({ type: "actions-json:bridge-protocol", item }, () => {});
-      return;
-    }
-    if (socket?.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify(item));
-    }
+    chrome.runtime.sendMessage({ type: "actions-json:bridge-protocol", item }, () => {});
   };
 
   const newActionCallId = (prefix = "call") => {
@@ -195,14 +189,6 @@
   };
 
   window.addEventListener("message", handleBookmarkletRelayMessage);
-
-  const scheduleReconnect = (bridgeUrl) => {
-    if (!shouldReconnect || !bridgeUrl || backgroundBridge) return;
-    clearTimeout(reconnectTimer);
-    const delay = Math.min(5000, 500 * 2 ** Math.min(reconnectAttempts, 4));
-    reconnectAttempts += 1;
-    reconnectTimer = setTimeout(() => connect(bridgeUrl).catch(() => scheduleReconnect(bridgeUrl)), delay);
-  };
 
   const emitDomEvent = (name, payload) => {
     protocolSend({
@@ -6239,15 +6225,6 @@
     return run;
   };
 
-  const shouldUseBackgroundBridge = (bridgeUrl) => {
-    if (location.protocol !== "https:") return false;
-    try {
-      return new URL(bridgeUrl).protocol === "ws:";
-    } catch (_error) {
-      return false;
-    }
-  };
-
   const runtimeReadyItem = (actions) => ({
     type: "runtime_ready",
     runtime_id: RUNTIME_ID,
@@ -6382,62 +6359,21 @@
   };
 
   const connect = async (bridgeUrl) => {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-    shouldReconnect = true;
     const actions = await loadManifest();
     await restoreRegisteredOverlays();
     await restoreMenuOverlayIfNeeded();
     installManifestAttachments(actions);
 
-    const previousSocket = socket;
-    socket = null;
-    if (previousSocket && previousSocket.readyState !== WebSocket.CLOSED) {
-      previousSocket.close();
+    const readyItem = runtimeReadyItem(actions);
+    const response = await chrome.runtime.sendMessage({
+      type: "actions-json:bridge-connect",
+      bridgeUrl,
+      readyItem,
+      relayedReadyItems: Array.from(relayedRuntimeReady.values())
+    });
+    if (response?.ok === false) {
+      throw new Error(response.error || "Background bridge connection failed.");
     }
-
-    if (shouldUseBackgroundBridge(bridgeUrl)) {
-      backgroundBridge = true;
-      const readyItem = runtimeReadyItem(actions);
-      const response = await chrome.runtime.sendMessage({
-        type: "actions-json:bridge-connect",
-        bridgeUrl,
-        readyItem,
-        relayedReadyItems: Array.from(relayedRuntimeReady.values())
-      });
-      if (response?.ok === false) {
-        backgroundBridge = false;
-        throw new Error(response.error || "Background bridge connection failed.");
-      }
-      return;
-    }
-
-    backgroundBridge = false;
-    const ws = new WebSocket(bridgeUrl);
-    socket = ws;
-    ws.addEventListener("open", () => {
-      if (socket !== ws) return;
-      reconnectAttempts = 0;
-      protocolSend(runtimeReadyItem(actions));
-      for (const item of relayedRuntimeReady.values()) {
-        protocolSend(item);
-      }
-    });
-    ws.addEventListener("message", async (event) => {
-      if (socket !== ws) return;
-      const message = JSON.parse(event.data);
-      await handleBridgeMessage(message, actions);
-    });
-    ws.addEventListener("error", () => {
-      if (socket === ws && ws.readyState !== WebSocket.CLOSED) {
-        ws.close();
-      }
-    });
-    ws.addEventListener("close", () => {
-      if (socket !== ws) return;
-      socket = null;
-      scheduleReconnect(bridgeUrl);
-    });
   };
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -6468,6 +6404,10 @@
         (readyItem) => sendResponse({ ok: true, readyItem }),
         (error) => sendResponse({ ok: false, error: error.message || String(error) })
       );
+      return true;
+    }
+    if (message?.type === "actions-json:relayed-runtime-ready") {
+      sendResponse({ ok: true, relayedReadyItems: Array.from(relayedRuntimeReady.values()) });
       return true;
     }
     if (message?.type === "actions-json:bridge-message") {
@@ -6580,13 +6520,6 @@
 
   window.__actionsJsonOverlayRuntime = {
     disconnect() {
-      shouldReconnect = false;
-      clearTimeout(reconnectTimer);
-      reconnectTimer = null;
-      if (socket && socket.readyState !== WebSocket.CLOSED) {
-        socket.close(1000, "runtime replaced");
-      }
-      socket = null;
       if (launcherObserver) {
         launcherObserver.disconnect();
         launcherObserver = null;

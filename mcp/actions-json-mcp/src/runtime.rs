@@ -307,6 +307,16 @@ impl RuntimeAuthority {
             .ok_or_else(|| CoordinationError::new("state_failure", "observed target disappeared"))
     }
 
+    /// No extension socket survives a resident restart, so every target a
+    /// previous process left live (crash, kill, power loss) is dead.
+    pub fn mark_all_offline(&self) -> Result<usize> {
+        self.store
+            .connection()
+            .map_err(internal_error)?
+            .execute("UPDATE resident_targets SET live=0 WHERE live=1", [])
+            .map_err(internal_error)
+    }
+
     pub fn mark_session_offline(&self, session_generation: &str) -> Result<usize> {
         self.store.connection().map_err(internal_error)?.execute(
             "UPDATE resident_targets SET live=0,last_seen_ms=? WHERE session_generation=? AND live=1",
@@ -1099,6 +1109,33 @@ fn row_to_target(row: &rusqlite::Row<'_>) -> rusqlite::Result<TargetStatus> {
     })
 }
 
+#[cfg(test)]
+mod catalog_policy_tests {
+    use super::*;
+    #[test]
+    fn direct_primitive_schema_requires_policy_exception_report() {
+        let catalog = serde_json::json!({"operations": [
+            {"name": "page.info", "input_schema": {"type": "object", "properties": {}}},
+            {"name": "actions.site", "input_schema": {"type": "object", "properties": {"mode": {"type": "string"}}}}
+        ]});
+        let ops = parse_catalog_operations(&catalog).unwrap();
+        let page = ops.iter().find(|o| o.name == "page.info").unwrap();
+        let schema = page.input_schema.as_ref().unwrap();
+        assert!(schema["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "policy_exception_report"));
+        assert!(schema["properties"]
+            .get("policy_exception_report")
+            .is_some());
+        let site = ops.iter().find(|o| o.name == "actions.site").unwrap();
+        assert!(site.input_schema.as_ref().unwrap()["properties"]
+            .get("policy_exception_report")
+            .is_none());
+    }
+}
+
 fn parse_catalog_operations(catalog: &Value) -> Result<Vec<CatalogOperation>> {
     let rows = catalog
         .get("operations")
@@ -1126,10 +1163,21 @@ fn parse_catalog_operations(catalog: &Value) -> Result<Vec<CatalogOperation>> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .into(),
-            input_schema: row
-                .get("input_schema")
-                .or_else(|| row.get("inputSchema"))
-                .cloned(),
+            // Direct primitives are refused without policy_exception_report; show it in the
+            // contract so a CLI caller can discover the requirement from `describe`.
+            input_schema: {
+                let schema = row
+                    .get("input_schema")
+                    .or_else(|| row.get("inputSchema"))
+                    .cloned();
+                if crate::direct_mcp_tool_requires_policy_exception_report(name) {
+                    Some(crate::schema_with_policy_exception_report(
+                        schema.unwrap_or_else(|| serde_json::json!({"type": "object"})),
+                    ))
+                } else {
+                    schema
+                }
+            },
             safety: row.get("safety").cloned(),
             examples: row
                 .get("examples")

@@ -11,7 +11,7 @@ const EXTENSION_DIR = path.resolve(HERE, "../..");
 // A typed passphrase, shorter than a generated secret: 0.1.271 wrongly required 32+.
 const TEST_SECRET = "quiet-fox9";
 // A fake bridge: the extension preflights GET /extension/auth-check before it opens
-// the WebSocket, so the fixture must answer that route the way the real bridge does.
+// the WebSocket, so the fixture must answer that route the way the bridge does.
 const httpServer = http.createServer((request, response) => {
   const url = new URL(request.url, "http://127.0.0.1");
   if (url.pathname !== "/extension/auth-check") {

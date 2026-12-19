@@ -338,6 +338,8 @@ async fn exact_binary_resident_serves_canonical_read_and_stops_without_orphan() 
     let stderr_path = temp.path().join("resident.stderr.log");
     let stderr = std::fs::File::create(&stderr_path).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_actions-json-mcp"))
+        // Never start a real systemd user service from the test suite.
+        .env("ACTIONS_JSON_RESIDENT_SUPERVISOR", "direct")
         .args([
             "resident",
             "--bind",
@@ -354,6 +356,7 @@ async fn exact_binary_resident_serves_canonical_read_and_stops_without_orphan() 
             temp.path().join("durable.sqlite3"),
         )
         .env("HOME", temp.path())
+        .env("USERPROFILE", temp.path())
         .stdout(Stdio::null())
         .stderr(Stdio::from(stderr))
         .spawn()
@@ -425,6 +428,8 @@ async fn occupied_browser_port_fails_before_ipc_readiness_with_typed_error() {
     let started = std::time::Instant::now();
     let error = ensure_resident(&config, || {
         Command::new(env!("CARGO_BIN_EXE_actions-json-mcp"))
+            // Never start a real systemd user service from the test suite.
+            .env("ACTIONS_JSON_RESIDENT_SUPERVISOR", "direct")
             .args([
                 "resident",
                 "--bind",

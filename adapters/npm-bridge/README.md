@@ -48,3 +48,12 @@ The package ships no binary. On first invocation it downloads
 `extension-v<version>` GitHub release, extracts the binary into a local cache
 (`.bin/<version>-<slug>/`), and execs it. Subsequent runs reuse the cached
 binary.
+
+`<version>` here is the **binary pin** `bridgeBinaryVersion` in `package.json`,
+not the wrapper's own `version`. The two move independently: bumping the
+wrapper (e.g. for a dictionary update) never implies a binary release exists.
+Only move the pin with `node scripts/pin-npm-bridge-binary.mjs <version>`,
+which refuses unless `extension-v<version>` has all four platform tarballs,
+`SHA256SUMS.txt` listing each of them, and the signed release manifest.
+`scripts/release-binaries.sh` runs it automatically after publishing a stable
+release; commit the resulting `package.json` change before the next npm publish.

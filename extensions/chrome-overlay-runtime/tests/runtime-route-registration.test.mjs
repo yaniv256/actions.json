@@ -230,7 +230,7 @@ test("runtime_ready carries a device label (machine/browser, not the site host)"
 });
 
 test("initial bridge registration decorates runtime_ready with complete tab identity", () => {
-  const body = bodyOf("const connectBackgroundBridge = async (state, options = {}) =>", 7000);
+  const body = bodyOf("const openBackgroundBridge = async (state, options = {}) =>", 7000);
   const fallback = body.slice(body.indexOf("registered_count === 0"));
   assert.ok(
     fallback.includes("decorateReadyItemForReplay("),
@@ -270,4 +270,20 @@ test("the relayed-ready loop also records routes (not just bridge registration)"
     /rememberRuntimeRegistration\(/.test(body),
     "relayed runtimes must remember the complete registration, matching the single-readyItem path",
   );
+});
+
+// A relayed ready item comes from page code running in one tab. It must never register a route for another tab:
+// a page could otherwise relay runtime_key "chrome-tab:<other id>" and receive bridge traffic meant for that tab.
+test("relayed ready items cannot claim another tab's route", () => {
+  const start = source.indexOf("const tabIdFromRuntimeKey = ");
+  const end = source.indexOf("const rememberRuntimeRoute = ");
+  assert.ok(start >= 0 && end > start, "expected tabIdFromRuntimeKey and relayedItemBelongsToTab before rememberRuntimeRoute");
+  const context = {};
+  vm.runInNewContext(`${source.slice(start, end)}; this.belongs = relayedItemBelongsToTab;`, context);
+  assert.equal(context.belongs({ runtime_key: "chrome-tab:7" }, 7), true);
+  assert.equal(context.belongs({ runtime_key: "relayed-frame-1" }, 7), true);
+  assert.equal(context.belongs({ runtime_key: "chrome-tab:8" }, 7), false);
+  assert.equal(context.belongs({ runtime_key: "chrome-tab:7" }, null), false);
+  assert.doesNotMatch(source, /rememberRuntimeRegistration\(\s*(?:relayed|item),\s*tabIdFromRuntimeKey\(/,
+    "a relayed item's route must use the relaying tab's id, not the id named in its own runtime_key");
 });

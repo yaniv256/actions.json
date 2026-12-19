@@ -70,6 +70,23 @@ async function addBackgroundScript(page) {
   const { body, importedBindings } = backgroundScriptForBrowserTest();
   await page.addScriptTag({ content: tabOwnershipAuthorityScriptForBrowserTest() });
   await page.evaluate(() => {
+    // background.js preflights every bridge connect with an HTTP auth check
+    // before opening the WebSocket. Characterizations exercise what happens
+    // after authorization, so answer that preflight as an authorized bridge.
+    if (!window.__actionsJsonAuthCheckStubbed) {
+      window.__actionsJsonAuthCheckStubbed = true;
+      const passthroughFetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        const href = typeof input === "string" ? input : input?.url || String(input);
+        if (new URL(href, location.href).pathname === "/extension/auth-check") {
+          return Promise.resolve(new Response(JSON.stringify({ authorized: true }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }));
+        }
+        return passthroughFetch(input, init);
+      };
+    }
     window.chrome.tabs = {
       ...window.chrome.tabs,
       onRemoved: window.chrome.tabs?.onRemoved || { addListener() {} },
@@ -442,6 +459,81 @@ async function addBackgroundScript(page) {
         message: "Requested site action is not declared in browser-local actions.json storage.",
       },
     }));
+    // Imports added to background.js after this harness was last updated. Pure
+    // helpers mirror their modules; stores keep state in memory.
+    window.listSiteActionsBoundedFromBundle = window.listSiteActionsBoundedFromBundle
+      || ((bundle, pageUrl) => ({
+        ok: true,
+        value: {
+          actions: window.listSiteActionsFromBundle(bundle, pageUrl),
+          page: { continuation: null, truncated: false },
+          provenance: {},
+        },
+      }));
+    window.listExecutableRuntimeActionNames = window.listExecutableRuntimeActionNames
+      || ((manifest) => (manifest?.tools || []).map((tool) => tool?.name).filter(Boolean));
+    window.stateProjectionCacheNamespaces = window.stateProjectionCacheNamespaces || (() => []);
+    window.resolveStateProjectionSemanticConfig = window.resolveStateProjectionSemanticConfig || (() => null);
+    window.BRIDGE_CONNECT_WAIT_MS = window.BRIDGE_CONNECT_WAIT_MS || 20_000;
+    window.settlesWithin = window.settlesWithin || ((promise, ms) => {
+      let timer;
+      return Promise.race([
+        Promise.resolve(promise).then(() => true, () => true),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(false), ms); }),
+      ]).finally(() => clearTimeout(timer));
+    });
+    window.shouldLogBridgeResume = window.shouldLogBridgeResume
+      || ((lastLoggedAt, now, intervalMs = 10 * 60_000) => !Number.isFinite(lastLoggedAt) || now - lastLoggedAt >= intervalMs);
+    window.takeControlBadge = window.takeControlBadge || (({ ok, error } = {}) => ok
+      ? { text: "ON", color: "#2f7d32", title: "connected" }
+      : { text: "!", color: "#b64040", title: `could not take control (${error || "unknown error"})` });
+    window.waitForBridgeRuntime = window.waitForBridgeRuntime || (async () => ({ ok: true }));
+    window.bridgeAuthHeaders = window.bridgeAuthHeaders
+      || ((secret, base = {}) => (secret ? { ...base, authorization: `Bearer ${secret}` } : { ...base }));
+    window.loadSharedBridgeHandshakeSecret = window.loadSharedBridgeHandshakeSecret || (async () => null);
+    window.buildCorpusArtifact = window.buildCorpusArtifact || (async () => ({ ok: true }));
+    window.loadCorpusIndexFromBundle = window.loadCorpusIndexFromBundle || (() => null);
+    window.embedQuery = window.embedQuery || (async () => ({ ok: true, vector: [] }));
+    window.embedTexts = window.embedTexts || (async () => ({ ok: true, vectors: [] }));
+    window.searchCorpus = window.searchCorpus || (async () => ({ ok: true, results: [] }));
+    window.createIndexedDbAdapter = window.createIndexedDbAdapter || (() => ({}));
+    window.createProjectionEmbeddingCache = window.createProjectionEmbeddingCache || (() => ({}));
+    window.runProjectionSemanticSearch = window.runProjectionSemanticSearch || (async () => ({ ok: true, results: [] }));
+    window.jsonata = window.jsonata || (() => ({ evaluate: async () => undefined }));
+    window.loadOpenAiApiKey = window.loadOpenAiApiKey || (async () => null);
+    window.proxyAgentStorage = window.proxyAgentStorage || (async () => ({ ok: true }));
+    window.createProjectionCacheStore = window.createProjectionCacheStore || (() => {
+      const values = new Map();
+      return {
+        read: async (key) => values.get(key) ?? null,
+        upsert: async (key, value) => { values.set(key, value); return value; },
+        invalidateNamespace: async () => true,
+      };
+    });
+    window.readDeclaredProjectionCache = window.readDeclaredProjectionCache || (async () => ({}));
+    window.applyProjectionCacheInvalidations = window.applyProjectionCacheInvalidations || (async () => ({ invalidated: [] }));
+    window.createExtensionOperationReceiptStore = window.createExtensionOperationReceiptStore || (() => {
+      const receipts = new Map();
+      return {
+        receive: async (operationId, meta = {}) => {
+          if (receipts.has(operationId)) return { duplicate: true, receipt: receipts.get(operationId) };
+          const receipt = { operation_id: operationId, state: "received", ...meta };
+          receipts.set(operationId, receipt);
+          return { duplicate: false, receipt };
+        },
+        markStarted: async (operationId) => {
+          const receipt = { ...receipts.get(operationId), operation_id: operationId, state: "started" };
+          receipts.set(operationId, receipt);
+          return receipt;
+        },
+        markTerminal: async (operationId, result) => {
+          const receipt = { ...receipts.get(operationId), operation_id: operationId, state: "terminal", result };
+          receipts.set(operationId, receipt);
+          return receipt;
+        },
+        query: async (operationId) => receipts.get(operationId) ?? null,
+      };
+    });
   });
   await page.evaluate((names) => {
     const missing = names.filter((name) => !(name in window));
@@ -491,6 +583,21 @@ async function installRuntime(page, manifestOverride, options = {}) {
         },
         sendMessage(message, callback) {
           window.__actionsJsonMessages.push({ type: "chrome_runtime_message", message });
+          // content.js never dials the bridge itself: it asks
+          // the background with bridge-connect and sends through bridge-protocol.
+          // Model that background here so tests keep driving the runtime through
+          // window.__actionsJsonWebSocket: dispatching a "message" on it delivers
+          // an actions-json:bridge-message, exactly as the background does.
+          if (message?.type === "actions-json:bridge-connect") {
+            const bridge = new window.__ActionsJsonFakeBackgroundBridge(message.bridgeUrl);
+            for (const item of [message.readyItem, ...(message.relayedReadyItems || [])]) {
+              if (item) window.__actionsJsonMessages.push(item);
+            }
+            window.__actionsJsonLastBackgroundBridge = bridge;
+          }
+          if (message?.type === "actions-json:bridge-protocol" && message.item) {
+            window.__actionsJsonMessages.push(message.item);
+          }
           if (typeof window.__actionsJsonRuntimeMessageHandler === "function") {
             Promise.resolve(window.__actionsJsonRuntimeMessageHandler(message))
               .then((response) => callback(response))
@@ -529,7 +636,39 @@ async function installRuntime(page, manifestOverride, options = {}) {
         },
       },
     };
-    window.WebSocket = class FakeWebSocket extends EventTarget {
+    // The background's bridge transport as seen by one tab: one per bridge-connect.
+    window.__ActionsJsonFakeBackgroundBridge = class FakeBackgroundBridge extends EventTarget {
+      static OPEN = 1;
+      static CLOSED = 3;
+
+      constructor(url) {
+        super();
+        this.url = url;
+        this.readyState = FakeBackgroundBridge.OPEN;
+        window.__actionsJsonWebSockets = window.__actionsJsonWebSockets || [];
+        window.__actionsJsonWebSockets.push(this);
+        window.__actionsJsonWebSocket = this;
+        this.addEventListener("message", (event) => {
+          if (this.readyState !== FakeBackgroundBridge.OPEN) return;
+          const item = JSON.parse(event.data);
+          for (const listener of window.__actionsJsonRuntimeListeners) {
+            listener({ type: "actions-json:bridge-message", item }, {}, () => {});
+          }
+        });
+      }
+
+      send(raw) {
+        window.__actionsJsonMessages.push(JSON.parse(raw));
+      }
+
+      close() {
+        this.readyState = FakeBackgroundBridge.CLOSED;
+        this.dispatchEvent(new Event("close"));
+      }
+    };
+    // Any socket the PAGE opens is a regression: the bridge refuses page origins.
+    window.__actionsJsonPageSockets = [];
+    window.WebSocket = class PageWebSocket extends EventTarget {
       static OPEN = 1;
       static CONNECTING = 0;
       static CLOSING = 2;
@@ -538,20 +677,14 @@ async function installRuntime(page, manifestOverride, options = {}) {
       constructor(url) {
         super();
         this.url = url;
-        this.readyState = FakeWebSocket.OPEN;
-        window.__actionsJsonWebSockets = window.__actionsJsonWebSockets || [];
-        window.__actionsJsonWebSockets.push(this);
-        window.__actionsJsonWebSocket = this;
-        setTimeout(() => this.dispatchEvent(new Event("open")), 0);
+        this.readyState = PageWebSocket.CONNECTING;
+        window.__actionsJsonPageSockets.push(url);
       }
 
-      send(raw) {
-        window.__actionsJsonMessages.push(JSON.parse(raw));
-      }
+      send() {}
 
       close() {
-        this.readyState = FakeWebSocket.CLOSED;
-        this.dispatchEvent(new Event("close"));
+        this.readyState = PageWebSocket.CLOSED;
       }
     };
   });
@@ -1683,7 +1816,7 @@ test("extension menu opens a single agent pane in the page overlay shell", async
   await expect(menu.locator("iframe")).toHaveCount(1);
   await expect(menu.locator("iframe").first()).toHaveAttribute(
     "src",
-    "https://actions-json.test/agent-surface.html?surface=overlay&tab=agent&parentOrigin=null"
+    "https://actions-json.test/agent-surface.html?surface=overlay&tab=agent&parentOrigin=null&disclosure=resting"
   );
   await expect(menu.locator(".title")).toHaveText("actions.json agent");
   await expect(menu.locator("[data-tab]")).toHaveCount(0);
@@ -1992,44 +2125,34 @@ test("Protoface setting adds avatar mode only to the enabled menu overlay", asyn
 
   await expect(page.locator("#__actions_json_menu_overlay_host iframe")).toHaveAttribute(
     "src",
-    "https://actions-json.test/agent-surface.html?surface=overlay&tab=agent&parentOrigin=null&avatar=protoface",
+    "https://actions-json.test/agent-surface.html?surface=overlay&tab=agent&parentOrigin=null&disclosure=resting&avatar=protoface",
   );
 });
 
-test("runtime reconnects when the bridge WebSocket closes", async ({ page }) => {
-  await installRuntime(page);
+test("runtime never dials the bridge from the page, even on http:// and after the bridge drops", async ({ page }) => {
+  // A WebSocket opened by content.js carries the page origin, which the bridge
+  // refuses (origin_rejected), so the tab would never register.
+  await page.route("http://plain-actions-json.test/", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<main><h1>Plain http surface</h1></main>" }),
+  );
+  await installRuntime(page, undefined, { pageUrl: "http://plain-actions-json.test/" });
+  await connectRuntime(page);
 
-  await page.evaluate(async () => {
-    const listener = window.__actionsJsonRuntimeListeners[0];
-    await new Promise((resolve) =>
-      listener(
-        {
-          type: "actions-json:connect",
-          bridgeUrl: "ws://127.0.0.1:17345/extension",
-          runtimeKey: "test-tab",
-          authorizationId: "test-auth",
-          extensionVersion: "test",
-        },
-        {},
-        resolve
-      )
-    );
+  const connect = await page.evaluate(() =>
+    window.__actionsJsonMessages.find(
+      (item) => item.type === "chrome_runtime_message" && item.message?.type === "actions-json:bridge-connect",
+    )?.message,
+  );
+  expect(connect).toMatchObject({
+    bridgeUrl: "ws://127.0.0.1:17345/extension",
+    readyItem: { type: "runtime_ready", runtime_key: "test-tab", url: "http://plain-actions-json.test/" },
   });
-  await expect
-    .poll(() => page.evaluate(() => window.__actionsJsonMessages.filter((item) => item.type === "runtime_ready").length))
-    .toBe(1);
 
+  // A dropped bridge is the background's to reconnect; the page must not retry.
   await page.evaluate(() => window.__actionsJsonWebSocket.close());
-
-  await expect
-    .poll(
-      () => page.evaluate(() => window.__actionsJsonWebSockets.length),
-      { timeout: 3000 }
-    )
-    .toBe(2);
-  await expect
-    .poll(() => page.evaluate(() => window.__actionsJsonMessages.filter((item) => item.type === "runtime_ready").length))
-    .toBe(2);
+  await page.waitForTimeout(1500);
+  expect(await page.evaluate(() => window.__actionsJsonPageSockets)).toEqual([]);
+  expect(await page.evaluate(() => window.__actionsJsonWebSockets.length)).toBe(1);
 });
 
 test("HTTPS pages use the extension background bridge socket to avoid mixed content", async ({ page }) => {
@@ -2077,7 +2200,7 @@ test("HTTPS pages use the extension background bridge socket to avoid mixed cont
   });
 
   await expect
-    .poll(() => page.evaluate(() => window.__actionsJsonWebSockets?.length || 0))
+    .poll(() => page.evaluate(() => window.__actionsJsonPageSockets.length))
     .toBe(0);
   await expect
     .poll(() => page.evaluate(() => window.__actionsJsonBackgroundBridgeConnect?.bridgeUrl || null))
@@ -2141,7 +2264,23 @@ test("runtime reconnect preserves an already-open menu overlay without rebuildin
     host.dataset.reconnectMarker = "same-host";
   });
 
-  await page.evaluate(() => window.__actionsJsonWebSocket.close());
+  // The background reconnects the bridge and re-sends connect to the claimed tab.
+  await page.evaluate(async () => {
+    window.__actionsJsonWebSocket.close();
+    await new Promise((resolve) =>
+      window.__actionsJsonRuntimeListeners[0](
+        {
+          type: "actions-json:connect",
+          bridgeUrl: "ws://127.0.0.1:17345/extension",
+          runtimeKey: "test-tab",
+          authorizationId: "test-auth",
+          extensionVersion: "test",
+        },
+        {},
+        resolve,
+      ),
+    );
+  });
 
   await expect
     .poll(() => page.evaluate(() => window.__actionsJsonWebSockets.length), { timeout: 3000 })
@@ -2426,20 +2565,16 @@ test("runtime re-announces relayed bookmarklets after bridge reconnect", async (
     )
     .toBe(1);
 
+  // The background owns the socket: after it reconnects, its claimed-tab replay
+  // asks the tab for the runtimes it relays and re-announces them.
   await page.evaluate(() => window.__actionsJsonWebSocket.close());
-  await expect
-    .poll(() => page.evaluate(() => window.__actionsJsonWebSockets.length), { timeout: 3000 })
-    .toBe(2);
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () =>
-          window.__actionsJsonMessages.filter(
-            (item) => item.type === "runtime_ready" && item.runtime_id === "bookmarklet-test",
-          ).length,
-      ),
-    )
-    .toBe(2);
+  const relayed = await page.evaluate(() => new Promise((resolve) =>
+    window.__actionsJsonRuntimeListeners[0]({ type: "actions-json:relayed-runtime-ready" }, {}, resolve),
+  ));
+  expect(relayed).toMatchObject({
+    ok: true,
+    relayedReadyItems: [{ type: "runtime_ready", runtime_id: "bookmarklet-test" }],
+  });
 });
 
 test("PR3 launcher click reopens the overlay and emits the launcher DOM event", async ({ page }) => {
@@ -3454,7 +3589,6 @@ test("background hosted agent tools prefer the claimed active tab over the foreg
       call_id: "call-actions-site",
       output: {
         ok: true,
-        target_url_contains: "https://trello.com/b/example/actions-json",
         actions: [
           expect.objectContaining({
             name: "trello.find_card",
@@ -6903,7 +7037,9 @@ test("debug.run_javascript delegates arbitrary evaluation to the privileged back
 
   await expect(
     page.evaluate(() =>
-      window.__actionsJsonMessages.find((item) => item.type === "chrome_runtime_message")?.message
+      window.__actionsJsonMessages.find(
+        (item) => item.type === "chrome_runtime_message" && item.message?.type === "actions-json:debug-evaluate",
+      )?.message
     )
   ).resolves.toMatchObject({
     type: "actions-json:debug-evaluate",

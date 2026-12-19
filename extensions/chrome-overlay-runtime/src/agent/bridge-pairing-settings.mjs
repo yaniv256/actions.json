@@ -34,9 +34,12 @@ export const saveBridgePairingSecret = async ({ storageArea, runtime, value, bri
       ok: false,
       saved: true,
       code: reconnect?.error?.code || "bridge_reconnect_failed",
-      message:
-        reconnect?.error?.message ||
-        "The secret was saved, but the bridge refused the connection. Check that it came from this MCP installation.",
+      message: bridgeFailureStatus({
+        paired: true,
+        code: reconnect?.error?.code,
+        message: reconnect?.error?.message ||
+          "The secret was saved, but the bridge refused the connection. Check that it came from this MCP installation.",
+      }),
     };
   }
   return { ok: true, saved: true, connected: true };
@@ -46,4 +49,57 @@ export const removeBridgePairingSecret = async ({ storageArea, runtime }) => {
   await storageArea.remove(BRIDGE_HANDSHAKE_SECRET_KEY);
   await runtime.sendMessage({ type: BRIDGE_PAIRING_UPDATED_MESSAGE }).catch(() => null);
   return { ok: true, paired: false };
+};
+
+// One sentence that says whether a secret is saved, so no failure state hides it.
+// A bare "couldn't connect" leads users to re-paste a secret that is still saved.
+export const pairingLine = (paired) =>
+  paired ? "A bridge secret is saved on this browser." : "No bridge secret is saved on this browser.";
+
+const CAUSES = {
+  not_paired: "Paste the bridge secret and press Connect coding agent.",
+  handshake_secret_missing: "The bridge received no secret. Paste the bridge secret and press Connect coding agent.",
+  handshake_secret_mismatch:
+    "The bridge refused it: it does not match bridge_handshake_secret in the bridge's config.json. Paste the current value.",
+  origin_rejected: "The bridge refused this extension's ID. Rebuild or reconfigure the bridge for this extension ID.",
+  bridge_unreachable: "The bridge did not answer. Check that it is running and that the bridge URL is correct.",
+  websocket_failed: "The bridge accepted the secret, but its WebSocket did not open. Check that the bridge is running.",
+  runtime_not_registered:
+    "The bridge connection opened, but this tab did not register. Press Reconnect; if it keeps failing, open the connection log.",
+  bridge_not_configured: "Enter the bridge URL first.",
+};
+
+// Maps a failure to "<pairing line> <cause>". The secret value never appears.
+export const bridgeFailureStatus = ({ paired, code, message = "" }) => {
+  // Without a saved secret nothing else can succeed, so that is the cause to name.
+  const cause = !paired && code !== "bridge_not_configured"
+    ? CAUSES.not_paired
+    : CAUSES[code] || message || "The bridge connection failed. Open the connection log for details.";
+  return `${pairingLine(paired)} ${cause}`;
+};
+
+// Reconnects with the secret ALREADY saved: the same reconnect a fresh paste
+// triggers, without asking the user for a value they still have.
+export const reconnectBridgeWithSavedSecret = async ({ storageArea, runtime, bridgeUrl = "" }) => {
+  const { paired } = await bridgePairingState(storageArea);
+  if (!paired) {
+    return { ok: false, paired, code: "not_paired", message: bridgeFailureStatus({ paired, code: "not_paired" }) };
+  }
+  const reconnect = await runtime.sendMessage({
+    type: BRIDGE_PAIRING_UPDATED_MESSAGE,
+    bridgeUrl: typeof bridgeUrl === "string" ? bridgeUrl.trim() : "",
+  }).catch((error) => ({ ok: false, error: { code: "bridge_reconnect_failed", message: error?.message || String(error) } }));
+  if (!reconnect?.ok) {
+    const code = reconnect?.error?.code || "bridge_reconnect_failed";
+    return { ok: false, paired, code, message: bridgeFailureStatus({ paired, code, message: reconnect?.error?.message }) };
+  }
+  return {
+    ok: true,
+    paired,
+    connected: true,
+    registered: Number(reconnect.registered_count) || 0,
+    message: `${pairingLine(paired)} Connected to the bridge${
+      reconnect.registered_count ? `; ${reconnect.registered_count} claimed tab(s) re-registered.` : "."
+    }`,
+  };
 };

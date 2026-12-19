@@ -9,6 +9,8 @@ use tempfile::TempDir;
 fn stream_ignores_blanks_continues_after_malformed_and_accepts_unterminated_final_line() {
     let state = TempDir::new().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_actions-json-mcp"))
+        // Never start a real systemd user service from the test suite.
+        .env("ACTIONS_JSON_RESIDENT_SUPERVISOR", "direct")
         .arg("stream")
         .env("ACTIONS_JSON_STATE_DIR", state.path())
         .stdin(Stdio::piped())
@@ -37,6 +39,8 @@ fn stream_ignores_blanks_continues_after_malformed_and_accepts_unterminated_fina
 fn stream_bounds_each_record_but_continues_with_later_records() {
     let state = TempDir::new().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_actions-json-mcp"))
+        // Never start a real systemd user service from the test suite.
+        .env("ACTIONS_JSON_RESIDENT_SUPERVISOR", "direct")
         .arg("stream")
         .env("ACTIONS_JSON_STATE_DIR", state.path())
         .stdin(Stdio::piped())
@@ -66,6 +70,8 @@ fn stream_bounds_each_record_but_continues_with_later_records() {
 fn bare_run_rejects_an_oversized_record_with_a_stable_error() {
     let state = TempDir::new().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_actions-json-mcp"))
+        // Never start a real systemd user service from the test suite.
+        .env("ACTIONS_JSON_RESIDENT_SUPERVISOR", "direct")
         .arg("run")
         .env("ACTIONS_JSON_STATE_DIR", state.path())
         .stdin(Stdio::piped())

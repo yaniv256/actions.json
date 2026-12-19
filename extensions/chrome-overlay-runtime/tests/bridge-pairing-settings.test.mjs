@@ -4,7 +4,9 @@ import test from "node:test";
 import {
   BRIDGE_HANDSHAKE_SECRET_KEY,
   BRIDGE_PAIRING_UPDATED_MESSAGE,
+  bridgeFailureStatus,
   bridgePairingState,
+  reconnectBridgeWithSavedSecret,
   removeBridgePairingSecret,
   saveBridgePairingSecret,
 } from "../src/agent/bridge-pairing-settings.mjs";
@@ -108,7 +110,7 @@ test("a refused reconnect preserves the saved secret and names the failure", asy
   assert.equal(result.ok, false);
   assert.equal(result.saved, true);
   assert.equal(result.code, "bridge_reconnect_failed");
-  assert.equal(result.message, "Bridge refused the connection.");
+  assert.equal(result.message, "A bridge secret is saved on this browser. Bridge refused the connection.");
   assert.equal(h.values.get(BRIDGE_HANDSHAKE_SECRET_KEY), secret);
   assert.equal(JSON.stringify(result).includes(secret), false);
 });
@@ -126,4 +128,59 @@ test("remove clears the secret and notifies the background", async () => {
   );
   assert.equal(h.values.has(BRIDGE_HANDSHAKE_SECRET_KEY), false);
   assert.deepEqual(h.messages, [{ type: BRIDGE_PAIRING_UPDATED_MESSAGE }]);
+});
+
+test("every failure status says whether a secret is saved and names the cause", () => {
+  assert.equal(
+    bridgeFailureStatus({ paired: true, code: "handshake_secret_mismatch" }),
+    "A bridge secret is saved on this browser. The bridge refused it: it does not match bridge_handshake_secret in the bridge's config.json. Paste the current value.",
+  );
+  assert.match(bridgeFailureStatus({ paired: true, code: "runtime_not_registered" }), /^A bridge secret is saved.*did not register/);
+  assert.match(bridgeFailureStatus({ paired: true, code: "bridge_unreachable" }), /^A bridge secret is saved.*did not answer/);
+  // Without a secret, that is the cause, whatever the transport said.
+  assert.match(
+    bridgeFailureStatus({ paired: false, code: "bridge_unreachable", message: "x" }),
+    /^No bridge secret is saved on this browser\. Paste the bridge secret/,
+  );
+  // An unknown code keeps the specific message instead of a generic one.
+  assert.equal(
+    bridgeFailureStatus({ paired: true, code: "weird", message: "Specific failure." }),
+    "A bridge secret is saved on this browser. Specific failure.",
+  );
+});
+
+test("reconnect with the saved secret reuses the pairing reconnect without a paste", async () => {
+  const h = harness({ reconnect: { ok: true, registered_count: 2 } });
+  h.values.set(BRIDGE_HANDSHAKE_SECRET_KEY, "quiet-fox9");
+  const result = await reconnectBridgeWithSavedSecret({
+    storageArea: h.storageArea,
+    runtime: h.runtime,
+    bridgeUrl: " ws://127.0.0.1:17345/extension ",
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.registered, 2);
+  assert.match(result.message, /^A bridge secret is saved on this browser\. Connected.*2 claimed tab/);
+  assert.deepEqual(h.messages, [
+    { type: BRIDGE_PAIRING_UPDATED_MESSAGE, bridgeUrl: "ws://127.0.0.1:17345/extension" },
+  ]);
+  assert.equal(h.values.get(BRIDGE_HANDSHAKE_SECRET_KEY), "quiet-fox9");
+  assert.equal(JSON.stringify(result).includes("quiet-fox9"), false);
+});
+
+test("reconnect without a saved secret says so and sends nothing", async () => {
+  const h = harness();
+  const result = await reconnectBridgeWithSavedSecret({ storageArea: h.storageArea, runtime: h.runtime });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "not_paired");
+  assert.match(result.message, /^No bridge secret is saved on this browser\./);
+  assert.deepEqual(h.messages, []);
+});
+
+test("a refused reconnect with the saved secret names the typed cause", async () => {
+  const h = harness({ reconnect: { ok: false, error: { code: "handshake_secret_mismatch", message: "m" } } });
+  h.values.set(BRIDGE_HANDSHAKE_SECRET_KEY, "quiet-fox9");
+  const result = await reconnectBridgeWithSavedSecret({ storageArea: h.storageArea, runtime: h.runtime });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "handshake_secret_mismatch");
+  assert.match(result.message, /^A bridge secret is saved on this browser\. The bridge refused it/);
 });

@@ -56,12 +56,14 @@ rm -f "$out_dir/$artifact_name" "$out_dir/SHA256SUMS.txt"
     src/options.html \
     src/options.js \
     src/agent/agent-event-map.mjs \
+    src/agent/agent-storage-proxy.mjs \
     src/agent/amplitude-envelope.mjs \
     src/agent/amplitude-runtime-message.mjs \
     src/agent/background-screenshot-capture.mjs \
     src/agent/cloud-store.mjs \
     src/agent/bridge-pairing-settings.mjs \
     src/agent/bridge-connection-log.mjs \
+    src/agent/bridge-resume.mjs \
     src/agent/bridge-runtime-verification.mjs \
     src/agent/corpus-build.mjs \
     src/agent/corpus-embedding.mjs \
